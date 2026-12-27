@@ -44,7 +44,7 @@ screen -S mcpe ./ControCarro-linux-amd64
 
 Требуется Go 1.21+:
 ```bash
-git clone https://github.com/<ТВОЙ_НИК>/ControCarro.git
+git clone https://github.com/morok9484-web/ControCarro.git
 cd ControCarro
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ControCarro .
 ./ControCarro
