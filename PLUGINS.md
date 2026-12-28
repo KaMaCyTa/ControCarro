@@ -122,7 +122,7 @@ server:unregisterCommand("kick")
 - `server:plugins()`
 
 ### `world`
-- `w:getBlock(x, y, z)`, `w:getMeta(x, y, z)`, `w:setBlock(x, y, z, id, meta)`, `w:highestBlock(x, z)`
+- `w:getBlock(x, y, z)`, `w:getMeta(x, y, z)`, `w:setBlock(x, y, z, id, meta)`, `w:highestBlock(x, z)`, `w:spawn()`
 - `w:time()`, `w:setTime(ticks)`, `w:weather()`, `w:setWeather("clear"|"rain"|"thunder", ticks)`
 - `w:gameRule(name)`, `w:setGameRule(name, bool)`
 - `w:spawnMob(species, x, y, z, baby)`, `w:explode(x, y, z, radius, breakBlocks)`
@@ -132,7 +132,7 @@ server:unregisterCommand("kick")
 - Профиль: `pl:name()`, `pl:identity()`, `pl:ip()`, `pl:entityId()`, `pl:world()`, `pl:displayName()`, `pl:setDisplayName(name)`, `pl:nameTag()`, `pl:setNameTag(tag)`
 - Характеристики: `pl:gamemode()`, `pl:setGamemode(0..3)`, `pl:pos()`, `pl:teleport(x, y, z)`, `pl:teleportWorld(world, x, y, z)`, `pl:health()`, `pl:setHealth(hp)`, `pl:maxHealth()`, `pl:setMaxHealth(hp)`, `pl:food()`, `pl:setFood(food)`, `pl:xpLevel()`, `pl:setXpLevel(lvl)`, `pl:addXp(amount)`
 - Физика и вид: `pl:setMotion(vx, vy, vz)`, `pl:setAllowFlight(bool)`, `pl:setFlying(bool)`, `pl:isSneaking()`, `pl:isSprinting()`, `pl:isOnGround()`, `pl:scale()`, `pl:setScale(float)`, `pl:setImmobile(bool)`, `pl:setInvisible(bool)`, `pl:setFire(sec)`, `pl:extinguish()`
-- Права: `pl:isOp()`, `pl:hasPermission(node)`, `pl:setPermission(node, bool)`
+- Права: `pl:isOp()`, `pl:hasPermission(node)`, `pl:setPermission(node, bool)`, `pl:unsetPermission(node)`, `pl:clearPermissions()`
 - Инвентарь и эффекты: `pl:heldItem()`, `pl:giveItem(id, dmg, count)`, `pl:giveNamedItem(id, dmg, count, name, lore)`, `pl:hasItem(id, dmg, count)`, `pl:countItem(id, dmg)`, `pl:removeItem(id, dmg, count)`, `pl:setArmor(0..3, id, dmg)`, `pl:clearInventory()`, `pl:applyEffect(id, amp, ticks)`, `pl:clearEffects()`
 - Интерфейс и эффекты: `pl:playSound(name, vol, pitch)`, `pl:spawnParticle(name, x, y, z, data)`, `pl:sendMessage(text)`, `pl:sendPopup(text)`, `pl:sendTip(text)`, `pl:sendTitle(title, subtitle, fadeIn, stay, fadeOut)`, `pl:clearTitle()`, `pl:sendActionBar(text)`, `pl:showBossBar(id, title, health, color)`, `pl:hideBossBar(id)`
 - Виртуальные сундуки: `pl:openChestMenu({ title, double, allowTake, items, onClick, onClose })`, `pl:closeChestMenu()`

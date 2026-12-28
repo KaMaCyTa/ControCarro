@@ -185,6 +185,8 @@ func AddLightningBolt(eid int64, x, y, z float32) []byte {
 	return b.Bytes()
 }
 
+const LevelEventParticleTotem int32 = 0x4000 | 43
+
 func ParticleEventID(name string) (int32, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "bubble":
@@ -206,27 +208,33 @@ func ParticleEventID(name string) (int32, bool) {
 	case "redstone":
 		return 0x4000 | 10, true
 	case "snowball":
-		return 0x4000 | 14, true
+		return 0x4000 | 13, true
 	case "huge_explode":
-		return 0x4000 | 15, true
+		return 0x4000 | 14, true
+	case "mob_flame":
+		return 0x4000 | 16, true
 	case "heart":
 		return 0x4000 | 17, true
 	case "portal":
 		return 0x4000 | 20, true
 	case "splash", "water":
 		return 0x4000 | 21, true
+	case "mob_spell", "spell":
+		return 0x4000 | 26, true
+	case "ink":
+		return 0x4000 | 29, true
 	case "slime":
-		return 0x4000 | 27, true
+		return 0x4000 | 30, true
 	case "villager_angry", "angry":
 		return 0x4000 | 32, true
 	case "villager_happy", "happy":
 		return 0x4000 | 33, true
 	case "enchant":
 		return 0x4000 | 34, true
-	case "mob_spell", "spell":
-		return 0x4000 | 29, true
-	case "ink":
-		return 0x4000 | 31, true
+	case "witch", "magic":
+		return 0x4000 | 37, true
+	case "totem":
+		return LevelEventParticleTotem, true
 	default:
 		return 0, false
 	}

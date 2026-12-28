@@ -187,6 +187,29 @@ func (l *Engine) breakConnectedPortal(sess *Session, x, y, z int32) {
 	}
 }
 
+func safePortalExit(w *world.World, x, y, z int32) (float32, float32, float32) {
+	offsets := [4][2]int32{{0, 1}, {0, -1}, {1, 0}, {-1, 0}}
+	for _, o := range offsets {
+		ex, ez := x+o[0], z+o[1]
+		if w.GetBlock(ex, y, ez) == world.BlockAir &&
+			w.GetBlock(ex, y+1, ez) == world.BlockAir &&
+			w.GetBlock(ex, y-1, ez) != world.BlockAir &&
+			w.GetBlock(ex, y-1, ez) != world.BlockPortal {
+			return float32(ex) + 0.5, float32(y), float32(ez) + 0.5
+		}
+	}
+	ex, ez := x, z+1
+	if w.GetBlock(ex, y, ez) == world.BlockPortal || w.GetBlock(ex, y, ez) == world.BlockObsidian {
+		ex, ez = x+1, z
+	}
+	if w.GetBlock(ex, y-1, ez) == world.BlockAir {
+		w.SetBlock(ex, y-1, ez, world.BlockObsidian, 0)
+	}
+	w.SetBlock(ex, y, ez, world.BlockAir, 0)
+	w.SetBlock(ex, y+1, ez, world.BlockAir, 0)
+	return float32(ex) + 0.5, float32(y), float32(ez) + 0.5
+}
+
 func findOrBuildReturnPortal(w *world.World, dim world.DimensionID, tx, tz int32) (float32, float32, float32) {
 
 	for r := int32(0); r <= 24; r += 2 {
@@ -199,7 +222,7 @@ func findOrBuildReturnPortal(w *world.World, dim world.DimensionID, tx, tz int32
 				}
 				for y := int32(4); y < maxY; y++ {
 					if w.GetBlock(x, y, z) == world.BlockPortal && w.GetBlock(x, y-1, z) == world.BlockObsidian {
-						return float32(x) + 0.5, float32(y), float32(z) + 1.5
+						return safePortalExit(w, x, y, z)
 					}
 				}
 			}
@@ -271,7 +294,7 @@ func (l *Engine) tickPortals(sessions []*Session, now time.Time) {
 
 		s.mu.Lock()
 		s.portalTicks = 0
-		s.portalCooldownUntil = now.Add(5 * time.Second)
+		s.portalCooldownUntil = now.Add(6 * time.Second)
 		s.mu.Unlock()
 
 		primary := worldDirectoryName()

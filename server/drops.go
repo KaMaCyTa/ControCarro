@@ -460,11 +460,12 @@ func (l *Engine) dropInventoryOnDeath(sess *Session) {
 	sess.resetHotbar()
 
 	x, y, z := sess.Position()
+	wn := sess.WorldName()
 	for i, stack := range stacks {
 		angle := float64(i) * 2.399963229728653
 		vx := float32(math.Cos(angle) * 0.12)
 		vz := float32(math.Sin(angle) * 0.12)
-		l.spawnDroppedItem(stack, x, y+0.8, z, vx, 0.15, vz, PickupDelayThrown)
+		l.spawnDroppedItemInWorld(wn, stack, x, y+0.8, z, vx, 0.15, vz, PickupDelayThrown)
 	}
 
 	l.sendInventoryContent(sess)

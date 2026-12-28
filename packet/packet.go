@@ -64,12 +64,16 @@ const (
 )
 
 const (
+	DataFlagOnFire            = 0
+	DataFlagSneaking          = 1
 	DataFlagRiding            = 2
+	DataFlagSprinting         = 3
 	DataFlagInvisible         = 5
 	DataFlagIgnited           = 10
 	DataFlagCanShowNametag    = 14
 	DataFlagAlwaysShowNametag = 15
 	DataFlagCanClimb          = 19
+	DataFlagGliding           = 30
 	DataFlagBreathing         = 33
 )
 
@@ -130,25 +134,57 @@ func MovementSpeedAttribute(entityID int64, speed float32) []byte {
 	return b.Bytes()
 }
 
-func PlayerFlagsData(entityID int64, burning, invisible bool) []byte {
+func PlayerFullFlags(burning, sneaking, riding, sprinting, invisible, immobile, gliding, breathing bool) int64 {
+	var flags int64 = int64(1) << DataFlagCanClimb
+	if !invisible {
+		flags |= int64(1)<<DataFlagCanShowNametag | int64(1)<<DataFlagAlwaysShowNametag
+	} else {
+		flags |= int64(1) << DataFlagInvisible
+	}
+	if burning {
+		flags |= int64(1) << DataFlagOnFire
+	}
+	if sneaking {
+		flags |= int64(1) << DataFlagSneaking
+	}
+	if riding {
+		flags |= int64(1) << DataFlagRiding
+	}
+	if sprinting {
+		flags |= int64(1) << DataFlagSprinting
+	}
+	if immobile {
+		flags |= int64(1) << DataFlagImmobile
+	}
+	if gliding {
+		flags |= int64(1) << DataFlagGliding
+	}
+	if breathing {
+		flags |= int64(1) << DataFlagBreathing
+	}
+	return flags
+}
+
+func SetEntityFlags(entityID int64, flags int64) []byte {
 	b := new(bytes.Buffer)
 	b.WriteByte(0x27)
 	protocol.WriteSignedVarInt(b, int32(entityID))
 	protocol.WriteVarInt(b, 1)
 	protocol.WriteVarInt(b, DataFlags)
 	protocol.WriteVarInt(b, DataTypeLong)
-	flags := int64(1)<<DataFlagCanShowNametag | int64(1)<<DataFlagAlwaysShowNametag | int64(1)<<DataFlagCanClimb | int64(1)<<DataFlagBreathing
-	if burning {
-		flags |= 1
-	}
-	if invisible {
-		flags |= int64(1) << DataFlagInvisible
-	}
 	protocol.WriteSignedVarLong(b, flags)
 	return b.Bytes()
 }
 
+func PlayerFlagsData(entityID int64, burning, invisible bool) []byte {
+	return SetEntityFlags(entityID, PlayerFullFlags(burning, false, false, false, invisible, false, false, true))
+}
+
 func PlayerMetadata(entityID int64, burning, invisible bool, potionColor int32, potionAmbient bool) []byte {
+	return PlayerMetadataWithFlags(entityID, PlayerFullFlags(burning, false, false, false, invisible, false, false, true), potionColor, potionAmbient)
+}
+
+func PlayerMetadataWithFlags(entityID int64, flags int64, potionColor int32, potionAmbient bool) []byte {
 	b := new(bytes.Buffer)
 	b.WriteByte(0x27)
 	protocol.WriteSignedVarInt(b, int32(entityID))
@@ -156,13 +192,6 @@ func PlayerMetadata(entityID int64, burning, invisible bool, potionColor int32, 
 
 	protocol.WriteVarInt(b, DataFlags)
 	protocol.WriteVarInt(b, DataTypeLong)
-	flags := int64(1)<<DataFlagCanShowNametag | int64(1)<<DataFlagAlwaysShowNametag | int64(1)<<DataFlagCanClimb | int64(1)<<DataFlagBreathing
-	if burning {
-		flags |= 1
-	}
-	if invisible {
-		flags |= int64(1) << DataFlagInvisible
-	}
 	protocol.WriteSignedVarLong(b, flags)
 
 	protocol.WriteVarInt(b, DataPotionColor)
@@ -191,7 +220,7 @@ func PopupText(text string) []byte {
 func TipText(text string) []byte {
 	b := new(bytes.Buffer)
 	b.WriteByte(0x09)
-	b.WriteByte(5)
+	b.WriteByte(4)
 	protocol.WriteString(b, text)
 	return b.Bytes()
 }
@@ -669,6 +698,7 @@ type StartGameInfo struct {
 	WorldGameMode int32
 	Difficulty    int32
 	Seed          int32
+	Dimension     int32
 	Generator     int32
 	LevelName     string
 }
@@ -691,7 +721,7 @@ func StartGame(info StartGameInfo) []byte {
 	protocol.WriteLFloat(b, info.Yaw)
 
 	protocol.WriteSignedVarInt(b, info.Seed)
-	protocol.WriteSignedVarInt(b, 0)
+	protocol.WriteSignedVarInt(b, info.Dimension)
 	protocol.WriteSignedVarInt(b, info.Generator)
 
 	protocol.WriteSignedVarInt(b, info.WorldGameMode)
@@ -736,28 +766,48 @@ func normalizedPlayerUUID(entityID int64, uuid []byte) []byte {
 	return wire
 }
 
+type PlayerListEntry struct {
+	EntityID int64
+	UUID     []byte
+	Name     string
+	SkinID   string
+	Skin     []byte
+}
+
 func PlayerListAdd(entityID int64, uuid []byte, name, skinID string, skin []byte) []byte {
+	return PlayerListAddBatch([]PlayerListEntry{{
+		EntityID: entityID,
+		UUID:     uuid,
+		Name:     name,
+		SkinID:   skinID,
+		Skin:     skin,
+	}})
+}
+
+func PlayerListAddBatch(entries []PlayerListEntry) []byte {
 	b := new(bytes.Buffer)
 
 	b.WriteByte(0x3f)
 	b.WriteByte(0)
 
-	protocol.WriteVarInt(b, 1)
+	protocol.WriteVarInt(b, uint32(len(entries)))
 
-	b.Write(normalizedPlayerUUID(entityID, uuid))
+	for _, e := range entries {
+		b.Write(normalizedPlayerUUID(e.EntityID, e.UUID))
+		protocol.WriteSignedVarInt(b, int32(e.EntityID))
+		protocol.WriteString(b, e.Name)
 
-	protocol.WriteSignedVarInt(b, int32(entityID))
-	protocol.WriteString(b, name)
-
-	if skinID == "" {
-		skinID = "Standard_Custom"
+		skinID := e.SkinID
+		if skinID == "" {
+			skinID = "Standard_Custom"
+		}
+		skin := e.Skin
+		if len(skin) != 64*32*4 && len(skin) != 64*64*4 {
+			skin = defaultSkin()
+		}
+		protocol.WriteString(b, skinID)
+		protocol.WriteByteArray(b, skin)
 	}
-	if len(skin) != 64*32*4 && len(skin) != 64*64*4 {
-		skin = defaultSkin()
-	}
-	protocol.WriteString(b, skinID)
-
-	protocol.WriteByteArray(b, skin)
 
 	return b.Bytes()
 }
@@ -1251,17 +1301,17 @@ func AddFallingBlock(entityID int32, blockID, meta int32, x, y, z, velY float32)
 }
 
 func SetEntityAir(entityID int64, air int32, breathing bool) []byte {
+	flags := PlayerFullFlags(false, false, false, false, false, false, false, breathing)
+	return SetEntityAirWithFlags(entityID, air, flags)
+}
+
+func SetEntityAirWithFlags(entityID int64, air int32, flags int64) []byte {
 	b := new(bytes.Buffer)
 
 	b.WriteByte(0x27)
 	protocol.WriteSignedVarInt(b, int32(entityID))
 
 	protocol.WriteVarInt(b, 2)
-
-	var flags int64 = int64(1)<<DataFlagCanShowNametag | int64(1)<<DataFlagAlwaysShowNametag | int64(1)<<DataFlagCanClimb
-	if breathing {
-		flags |= int64(1) << DataFlagBreathing
-	}
 
 	protocol.WriteVarInt(b, DataFlags)
 	protocol.WriteVarInt(b, DataTypeLong)

@@ -128,6 +128,10 @@ func (w *World) setSlotAt(x, y, z, id, slot int32, s item.Stack) bool {
 }
 
 func (w *World) TickHoppers(tick int64) []ContainerChange {
+	return w.TickHoppersFiltered(tick, nil)
+}
+
+func (w *World) TickHoppersFiltered(tick int64, skip func(x, y, z int32) bool) []ContainerChange {
 	if tick%8 != 0 {
 		return nil
 	}
@@ -139,6 +143,9 @@ func (w *World) TickHoppers(tick int64) []ContainerChange {
 			continue
 		}
 		x, y, z := r.X, r.Y, r.Z
+		if skip != nil && skip(x, y, z) {
+			continue
+		}
 
 		current, exists := w.ContainerSnapshot(x, y, z)
 		if !exists {
@@ -152,7 +159,7 @@ func (w *World) TickHoppers(tick int64) []ContainerChange {
 			}
 		}
 		dx, dy, dz := hopperTarget(x, y, z, w.GetMeta(x, y, z))
-		if w.MoveOneBetweenContainers(x, y, z, dx, dy, dz, dy < y) {
+		if (skip == nil || !skip(dx, dy, dz)) && w.MoveOneBetweenContainers(x, y, z, dx, dy, dz, dy < y) {
 			seen[[3]int32{x, y, z}] = true
 			seen[[3]int32{dx, dy, dz}] = true
 			w.setHopperCooldown(x, y, z, 8)
@@ -161,7 +168,7 @@ func (w *World) TickHoppers(tick int64) []ContainerChange {
 			}
 			continue
 		}
-		if w.MoveOneBetweenContainers(x, y+1, z, x, y, z, true) {
+		if (skip == nil || !skip(x, y+1, z)) && w.MoveOneBetweenContainers(x, y+1, z, x, y, z, true) {
 			seen[[3]int32{x, y, z}] = true
 			seen[[3]int32{x, y + 1, z}] = true
 			w.setHopperCooldown(x, y, z, 8)
@@ -175,6 +182,10 @@ func (w *World) TickHoppers(tick int64) []ContainerChange {
 
 func TickHoppers(tick int64) []ContainerChange {
 	return Default.TickHoppers(tick)
+}
+
+func TickHoppersFiltered(tick int64, skip func(x, y, z int32) bool) []ContainerChange {
+	return Default.TickHoppersFiltered(tick, skip)
 }
 
 func (w *World) setHopperCooldown(x, y, z int32, value int32) {

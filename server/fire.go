@@ -325,7 +325,7 @@ func (l *Engine) ignitePlayer(sess *Session, seconds int32) {
 	was := sess.burning()
 	sess.ignite(seconds)
 	if !was && sess.burning() {
-		l.broadcast(packet.PlayerFireData(sess.EntityID, true))
+		l.broadcastInWorld(l.worldOf(sess), packet.SetEntityFlags(sess.EntityID, sess.playerFlags()))
 	}
 }
 
@@ -340,7 +340,7 @@ func (l *Engine) tickBurning() {
 		if sess.fireResistant() {
 			if sess.burning() {
 				sess.extinguish()
-				l.broadcast(packet.PlayerFireData(sess.EntityID, false))
+				l.broadcastInWorld(l.worldOf(sess), packet.SetEntityFlags(sess.EntityID, sess.playerFlags()))
 			}
 			continue
 		}
@@ -351,14 +351,14 @@ func (l *Engine) tickBurning() {
 		water, _, _ := world.EnvironmentalContactsInWorld(l.worldOf(sess), x, y, z, playerHalfWidth*2, playerHeight)
 		if water {
 			sess.extinguish()
-			l.broadcastInWorld(l.worldOf(sess), packet.PlayerFireData(sess.EntityID, false))
+			l.broadcastInWorld(l.worldOf(sess), packet.SetEntityFlags(sess.EntityID, sess.playerFlags()))
 			continue
 		}
 		if sess.tickFire() {
 			l.applyDamageEvent(sess, combat.Damage{Cause: combat.CauseFireTick, Amount: 1}, "сгорел")
 		}
 		if !sess.burning() {
-			l.broadcastInWorld(l.worldOf(sess), packet.PlayerFireData(sess.EntityID, false))
+			l.broadcastInWorld(l.worldOf(sess), packet.SetEntityFlags(sess.EntityID, sess.playerFlags()))
 		}
 	}
 }

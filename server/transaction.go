@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	inventoryTransactionTimeout = 1500 * time.Millisecond
+	inventoryTransactionTimeout = 500 * time.Millisecond
+	ledgerIdleReturnTimeout     = 30 * time.Second
 	maxPendingTransactions      = 128
 )
 
@@ -72,10 +73,73 @@ func sameStack(a, b item.Stack) bool {
 	return a.ID == b.ID && a.Damage == b.Damage && a.Count == b.Count && a.Tag == b.Tag
 }
 
+func isSharedContainerTarget(target changeTarget) bool {
+	if target.chest || target.furnace {
+		return true
+	}
+	return target.extra && target.blockID != world.BlockEnderChest && target.blockID != world.BlockAnvil && target.blockID != blockEnchantingTable
+}
+
+func sameContainer(a, b changeTarget) bool {
+	if a.chest && b.chest {
+		ax, ay, az := world.ChestPrimary(a.x, a.y, a.z)
+		bx, by, bz := world.ChestPrimary(b.x, b.y, b.z)
+		return ax == bx && ay == by && az == bz
+	}
+	if a.furnace && b.furnace {
+		return a.x == b.x && a.y == b.y && a.z == b.z
+	}
+	if a.extra && b.extra {
+		return a.blockID == b.blockID && a.x == b.x && a.y == b.y && a.z == b.z
+	}
+	return false
+}
+
 func (l *Engine) applySlotChange(sess *Session, target changeTarget, after item.Stack) transactionState {
 	if sess.GameMode() == 1 {
-		l.writeSlot(sess, target, after)
+		if isSharedContainerTarget(target) {
+			l.containerTxMu.Lock()
+			l.writeSlot(sess, target, after)
+			l.containerTxMu.Unlock()
+		} else {
+			l.writeSlot(sess, target, after)
+		}
 		l.notifyTransactionApplied(sess, target)
+		return transactionApplied
+	}
+
+	sess.txMu.Lock()
+	defer sess.txMu.Unlock()
+
+	if len(sess.pendingTx) >= maxPendingTransactions {
+		logger.Warn("%s sent too many pending inventory transactions", sess.Name())
+		l.resyncChangeTarget(sess, target)
+		return transactionRejected
+	}
+
+	var before item.Stack
+	foundPending := false
+	for i := len(sess.pendingTx) - 1; i >= 0; i-- {
+		prev := sess.pendingTx[i]
+		if prev != nil && prev.state == transactionPending && prev.kind == transactionSlot && prev.target == target {
+			before = prev.after
+			foundPending = true
+			break
+		}
+	}
+	if !foundPending {
+		if isSharedContainerTarget(target) {
+			l.containerTxMu.Lock()
+			before = l.readSlot(sess, target)
+			l.containerTxMu.Unlock()
+		} else {
+			before = l.readSlot(sess, target)
+		}
+	}
+	if sameStack(before, after) {
+		if isSharedContainerTarget(target) && before.Empty() && after.Empty() {
+			l.resyncChangeTarget(sess, target)
+		}
 		return transactionApplied
 	}
 
@@ -84,17 +148,15 @@ func (l *Engine) applySlotChange(sess *Session, target changeTarget, after item.
 		state:   transactionPending,
 		created: time.Now(),
 		target:  target,
-		before:  l.readSlot(sess, target),
+		before:  before,
 		after:   after,
 	}
 	if target.chest || target.furnace || target.extra {
 		tx.epoch = sess.containerEpochNow()
 	}
 
-	if !l.enqueueInventoryTransaction(sess, tx) {
-		l.resyncChangeTarget(sess, target)
-		return transactionRejected
-	}
+	sess.pendingTx = append(sess.pendingTx, tx)
+	l.processInventoryTransactionsLocked(sess, time.Now())
 	return tx.state
 }
 
@@ -160,9 +222,11 @@ func (l *Engine) processInventoryTransactions(sess *Session, now time.Time) {
 }
 
 func (l *Engine) processInventoryTransactionsLocked(sess *Session, now time.Time) {
+	var rejectedContainers []changeTarget
 	for pass := 0; len(sess.pendingTx) > 0 && pass <= len(sess.pendingTx); pass++ {
 		madeProgress := false
 		remaining := sess.pendingTx[:0]
+		var blockedSlots map[changeTarget]bool
 
 		for _, tx := range sess.pendingTx {
 			if tx == nil || tx.state != transactionPending {
@@ -171,8 +235,16 @@ func (l *Engine) processInventoryTransactionsLocked(sess *Session, now time.Time
 
 			if now.Sub(tx.created) >= inventoryTransactionTimeout {
 				tx.state = transactionRejected
+				if tx.kind == transactionSlot && (tx.target.chest || tx.target.furnace || tx.target.extra) {
+					rejectedContainers = append(rejectedContainers, tx.target)
+				}
 				l.rejectInventoryTransaction(sess, tx, "timed out waiting for a valid source")
 				madeProgress = true
+				continue
+			}
+
+			if tx.kind == transactionSlot && blockedSlots != nil && blockedSlots[tx.target] {
+				remaining = append(remaining, tx)
 				continue
 			}
 
@@ -183,8 +255,17 @@ func (l *Engine) processInventoryTransactionsLocked(sess *Session, now time.Time
 				madeProgress = true
 			case transactionRejected:
 				madeProgress = true
+				if tx.kind == transactionSlot && (tx.target.chest || tx.target.furnace || tx.target.extra) {
+					rejectedContainers = append(rejectedContainers, tx.target)
+				}
 				l.rejectInventoryTransaction(sess, tx, "stale or invalid transaction")
 			default:
+				if tx.kind == transactionSlot {
+					if blockedSlots == nil {
+						blockedSlots = make(map[changeTarget]bool)
+					}
+					blockedSlots[tx.target] = true
+				}
 				remaining = append(remaining, tx)
 			}
 		}
@@ -195,14 +276,46 @@ func (l *Engine) processInventoryTransactionsLocked(sess *Session, now time.Time
 		}
 	}
 
+	if len(rejectedContainers) > 0 {
+		remaining := sess.pendingTx[:0]
+		for _, tx := range sess.pendingTx {
+			if tx == nil || tx.state != transactionPending {
+				continue
+			}
+			dropTx := false
+			if tx.kind == transactionSlot {
+				for _, rc := range rejectedContainers {
+					if sameContainer(tx.target, rc) {
+						dropTx = true
+						break
+					}
+				}
+			}
+			if dropTx {
+				tx.state = transactionRejected
+				continue
+			}
+			remaining = append(remaining, tx)
+		}
+		sess.pendingTx = remaining
+
+		if len(sess.pendingTx) == 0 && sess.ledgerStore().HasItems() {
+			stacks := sess.ledgerStore().DrainStacks()
+			sess.ledgerLastPut = time.Time{}
+			l.returnStacksToSession(sess, stacks)
+		}
+		for _, rc := range rejectedContainers {
+			l.resyncChangeTarget(sess, rc)
+		}
+		l.sendInventoryContentSafe(sess)
+	}
+
 	if len(sess.pendingTx) == 0 && sess.ledgerStore().HasItems() &&
 		!sess.hasAnyOpenContainer() &&
-		!sess.ledgerLastPut.IsZero() && now.Sub(sess.ledgerLastPut) >= inventoryTransactionTimeout {
+		!sess.ledgerLastPut.IsZero() && now.Sub(sess.ledgerLastPut) >= ledgerIdleReturnTimeout {
 		stacks := sess.ledgerStore().DrainStacks()
 		sess.ledgerLastPut = time.Time{}
-		for _, stack := range stacks {
-			sess.inventoryStore().Add(stack)
-		}
+		l.returnStacksToSession(sess, stacks)
 		if len(stacks) > 0 {
 			l.sendInventoryContentSafe(sess)
 		}
@@ -228,30 +341,47 @@ func (l *Engine) tryInventoryTransaction(sess *Session, tx *inventoryTransaction
 		if (tx.target.chest || tx.target.furnace || tx.target.extra) && tx.epoch != sess.containerEpochNow() {
 			return transactionRejected
 		}
+		shared := isSharedContainerTarget(tx.target)
+		if shared {
+			l.containerTxMu.Lock()
+		}
 		if tx.target.chest && !isChestID(world.Default.GetBlock(tx.target.x, tx.target.y, tx.target.z)) {
+			if shared {
+				l.containerTxMu.Unlock()
+			}
 			return transactionRejected
 		}
 		if tx.target.furnace {
 			blockID := world.Default.GetBlock(tx.target.x, tx.target.y, tx.target.z)
 			if blockID != IDFurnaceBlock && blockID != IDFurnaceLitBlock {
+				if shared {
+					l.containerTxMu.Unlock()
+				}
 				return transactionRejected
 			}
 		}
-
 		if tx.target.extra && world.Default.GetBlock(tx.target.x, tx.target.y, tx.target.z) != tx.target.blockID {
+			if shared {
+				l.containerTxMu.Unlock()
+			}
 			return transactionRejected
 		}
 		current := l.readSlot(sess, tx.target)
-		if sameStack(current, tx.after) {
+		if sameStack(tx.before, tx.after) && sameStack(current, tx.after) {
+			if shared {
+				l.containerTxMu.Unlock()
+			}
 			return transactionApplied
 		}
 		if !sameStack(current, tx.before) {
-
 			if !current.Empty() && !tx.before.Empty() &&
 				current.ID == tx.before.ID && current.Tag == tx.before.Tag && current.Count == tx.before.Count &&
 				(tx.target.armor || item.ArmorDurability(current.ID) > 0 || item.MaxDurability(current.ID) > 0) {
 				tx.before = current
 			} else {
+				if shared {
+					l.containerTxMu.Unlock()
+				}
 				return transactionRejected
 			}
 		}
@@ -262,12 +392,18 @@ func (l *Engine) tryInventoryTransaction(sess *Session, tx *inventoryTransaction
 			}
 		}
 		if !ok {
+			if shared {
+				l.containerTxMu.Unlock()
+			}
 			return transactionPending
 		}
 		if !tx.before.Empty() && (tx.after.Empty() || tx.after.Count < tx.before.Count) {
 			sess.ledgerLastPut = time.Now()
 		}
 		l.writeSlot(sess, tx.target, resolved)
+		if shared {
+			l.containerTxMu.Unlock()
+		}
 		l.notifyTransactionApplied(sess, tx.target)
 		if resolved.Damage != tx.after.Damage && sess.Conn != nil {
 			if tx.target.armor {
@@ -341,11 +477,35 @@ func (l *Engine) drainFloating(sess *Session) []item.Stack {
 	return stacks
 }
 
+func (l *Engine) returnStacksToSession(sess *Session, stacks []item.Stack) {
+	if sess == nil || len(stacks) == 0 {
+		return
+	}
+	inv := sess.inventoryStore()
+	x, y, z := sess.Position()
+	wn := sess.WorldName()
+	for _, stack := range stacks {
+		if stack.Empty() {
+			continue
+		}
+		left := inv.Add(stack)
+		if left > 0 {
+			drop := stack
+			drop.Count = left
+			l.spawnDroppedItemInWorld(wn, drop, x, y+0.6, z, 0, 0.15, 0, PickupDelayBlock)
+		}
+	}
+	sess.reconcileHotbarLinks()
+}
+
 func (l *Engine) returnFloating(sess *Session) {
 	l.settleEnchantingLapis(sess)
-	for _, stack := range l.drainFloating(sess) {
-		l.addItemToInventory(sess, stack)
+	stacks := l.drainFloating(sess)
+	if len(stacks) == 0 {
+		return
 	}
+	l.returnStacksToSession(sess, stacks)
+	l.sendInventoryContentSafe(sess)
 }
 
 func (l *Engine) returnFloatingAfterClose(sess *Session) {

@@ -68,6 +68,8 @@ type Session struct {
 	selectedHotbar int32
 	hotbar         [9]int32
 	sneaking       bool
+	gliding        bool
+	underwater     bool
 
 	air       int32
 	fireTicks int32
@@ -77,9 +79,12 @@ type Session struct {
 	extraOpen                       bool
 	extraID, extraX, extraY, extraZ int32
 	virtualChest                    *virtualChestSession
+	virtualChestClosingUntil        time.Time
+	virtualChestLastClick           time.Time
 	bossBars                        map[string]int64
 	portalTicks                     int32
 	portalCooldownUntil             time.Time
+	dimChangingUntil                time.Time
 	ridingEntityID                  int64
 	anvilItems                      [3]item.Stack
 	enchantItems                    [2]item.Stack
@@ -126,6 +131,8 @@ type Session struct {
 	moveRateInitialised       bool
 	moveRateExceeded          bool
 	forceMoveSync             bool
+	forceMoveSyncUntil        time.Time
+	lastMoveRejectAt          time.Time
 	forceMoveX                float32
 	forceMoveY                float32
 	forceMoveZ                float32
@@ -604,6 +611,7 @@ func (s *Session) refillMovementBudget() bool {
 func (s *Session) lockMovementTo(x, y, z float32) {
 	s.mu.Lock()
 	s.forceMoveSync = true
+	s.forceMoveSyncUntil = time.Now().Add(1500 * time.Millisecond)
 	s.forceMoveX, s.forceMoveY, s.forceMoveZ = x, y, z
 	s.movementYSize = 0
 	s.mu.Unlock()
@@ -615,13 +623,27 @@ func (s *Session) acceptMovementSync(x, y, z float32) bool {
 	if !s.forceMoveSync {
 		return true
 	}
+	if !s.forceMoveSyncUntil.IsZero() && time.Now().After(s.forceMoveSyncUntil) {
+		s.forceMoveSync = false
+		return true
+	}
 	dx := float64(x - s.forceMoveX)
 	dy := float64(y - s.forceMoveY)
 	dz := float64(z - s.forceMoveZ)
-	if dx*dx+dy*dy+dz*dz > 1 {
+	if dx*dx+dy*dy+dz*dz > 4.0 {
 		return false
 	}
 	s.forceMoveSync = false
+	return true
+}
+
+func (s *Session) allowMovementCorrection(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.lastMoveRejectAt.IsZero() && now.Sub(s.lastMoveRejectAt) < 250*time.Millisecond {
+		return false
+	}
+	s.lastMoveRejectAt = now
 	return true
 }
 
@@ -1250,6 +1272,46 @@ func (s *Session) setSneaking(v bool) {
 	s.mu.Unlock()
 }
 
+func (s *Session) Gliding() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gliding
+}
+
+func (s *Session) setGliding(v bool) {
+	s.mu.Lock()
+	s.gliding = v
+	s.mu.Unlock()
+}
+
+func (s *Session) setUnderwater(v bool) {
+	s.mu.Lock()
+	s.underwater = v
+	s.mu.Unlock()
+}
+
+func (s *Session) playerFlags() int64 {
+	s.mu.Lock()
+	invis := s.invisible
+	if !invis && s.effects != nil {
+		if eff, ok := s.effects[effectInvisibility]; ok && eff.Duration > 0 {
+			invis = true
+		}
+	}
+	flags := packet.PlayerFullFlags(
+		s.fireTicks > 0,
+		s.sneaking,
+		s.ridingEntityID != 0,
+		s.sprinting,
+		invis,
+		s.immobile,
+		s.gliding,
+		!s.underwater,
+	)
+	s.mu.Unlock()
+	return flags
+}
+
 func (s *Session) setHeldSlot(v int32) {
 	if v < -1 || v >= inventory.PlayerSlots {
 		return
@@ -1370,6 +1432,10 @@ func (s *Session) reviveAt(x, y, z float32) {
 	s.fallFrom = y
 	s.fallDistance = 0
 	s.fireTicks = 0
+	s.sneaking = false
+	s.sprinting = false
+	s.gliding = false
+	s.underwater = false
 	s.onGround = true
 }
 

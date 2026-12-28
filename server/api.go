@@ -61,16 +61,34 @@ func (p apiPlayer) Teleport(x, y, z float32) {
 	if p.listener == nil || p.sess == nil || p.sess.isClosed() {
 		return
 	}
-	yaw, pitch := p.sess.Rotation()
-	p.sess.setPosition(x, y, z, yaw, pitch)
-	p.sess.resetFall(y)
-	p.sess.lockMovementTo(x, y, z)
-	p.sess.grantMotionGrace(1200 * time.Millisecond)
-	p.listener.sendPackets(p.sess, packet.MovePlayerWithState(p.sess.EntityID, x, y, z, yaw, pitch, packet.MovePlayerModeTeleport, false))
-	p.listener.broadcastExcept(p.sess, packet.MovePlayer(p.sess.EntityID, x, y, z, yaw, pitch))
+	doTeleport := func() {
+		if p.sess.isClosed() {
+			return
+		}
+		yaw, pitch := p.sess.Rotation()
+		p.sess.setPosition(x, y, z, yaw, pitch)
+		p.sess.resetFall(y)
+		p.sess.lockMovementTo(x, y, z)
+		p.sess.grantMotionGrace(1200 * time.Millisecond)
+		p.listener.sendPackets(p.sess, packet.MovePlayerWithState(p.sess.EntityID, x, y, z, yaw, pitch, packet.MovePlayerModeTeleport, false))
+		p.listener.broadcastWorldExcept(p.sess.WorldName(), p.sess, packet.MovePlayer(p.sess.EntityID, x, y, z, yaw, pitch))
+	}
+	if delay := p.sess.virtualChestClosingDelay(); delay > 0 && p.listener.conn != nil {
+		time.AfterFunc(delay, doTeleport)
+		return
+	}
+	doTeleport()
 }
 func (p apiPlayer) TeleportWorld(worldName string, x, y, z float32) error {
 	if p.listener == nil || p.sess == nil || p.sess.isClosed() {
+		return nil
+	}
+	if delay := p.sess.virtualChestClosingDelay(); delay > 0 && p.listener.conn != nil {
+		time.AfterFunc(delay, func() {
+			if !p.sess.isClosed() {
+				_ = p.listener.TransferSessionToWorld(p.sess, worldName, x, y, z)
+			}
+		})
 		return nil
 	}
 	return p.listener.TransferSessionToWorld(p.sess, worldName, x, y, z)
@@ -163,6 +181,24 @@ func (p apiPlayer) SetPermission(node string, allowed bool) {
 		p.listener.syncCommandPermissions(p.sess)
 	}
 }
+func (p apiPlayer) UnsetPermission(node string) {
+	if p.listener == nil || p.sess == nil {
+		return
+	}
+	if id, ok := permissionIdentity(p.sess); ok {
+		access.Permissions.Unset(id, node)
+		p.listener.syncCommandPermissions(p.sess)
+	}
+}
+func (p apiPlayer) ClearPermissions() {
+	if p.listener == nil || p.sess == nil {
+		return
+	}
+	if id, ok := permissionIdentity(p.sess); ok {
+		access.Permissions.Clear(id)
+		p.listener.syncCommandPermissions(p.sess)
+	}
+}
 func (p apiPlayer) PlaySound(name string, volume, pitch float32) {
 	if p.listener == nil || p.sess == nil || p.sess.isClosed() || name == "" {
 		return
@@ -181,7 +217,7 @@ func (p apiPlayer) SpawnParticle(name string, x, y, z float32, data int32) {
 		return
 	}
 	if evID, ok := packet.ParticleEventID(name); ok {
-		p.listener.sendPackets(p.sess, packet.LevelEvent(evID, x, y, z, data))
+		p.listener.broadcastInWorldNear(p.listener.worldOf(p.sess), x, z, 64, packet.LevelEvent(evID, x, y, z, data))
 	}
 }
 func (p apiPlayer) Food() float32 { return p.sess.Food() }
@@ -280,7 +316,7 @@ func (p apiPlayer) OpenChestMenu(menu ccapi.ChestMenu) {
 }
 func (p apiPlayer) CloseChestMenu() {
 	if p.listener != nil && p.sess != nil {
-		p.listener.closeVirtualChest(p.sess, true)
+		p.listener.closeVirtualChestWithDelay(p.sess, true, true)
 	}
 }
 func (p apiPlayer) Kick(reason string) {
@@ -304,22 +340,16 @@ func (p apiPlayer) GiveItem(id, damage, count int32) bool {
 	if p.listener == nil || p.sess == nil || p.sess.isClosed() || id <= 0 || count <= 0 {
 		return false
 	}
-	added := p.listener.addItemToInventory(p.sess, item.Stack{ID: id, Damage: damage, Count: count})
-	if added > 0 {
-		p.listener.sendInventoryContent(p.sess)
-	}
-	return added > 0
+	remaining := p.listener.addItemToInventory(p.sess, item.Stack{ID: id, Damage: damage, Count: count})
+	return remaining < count
 }
 func (p apiPlayer) GiveNamedItem(id, damage, count int32, name string, lore []string) bool {
 	if p.listener == nil || p.sess == nil || p.sess.isClosed() || id <= 0 || count <= 0 {
 		return false
 	}
 	st := item.Stack{ID: id, Damage: damage, Count: count, Tag: item.EncodeDisplayTag(name, lore)}
-	added := p.listener.addItemToInventory(p.sess, st)
-	if added > 0 {
-		p.listener.sendInventoryContent(p.sess)
-	}
-	return added > 0
+	remaining := p.listener.addItemToInventory(p.sess, st)
+	return remaining < count
 }
 func (p apiPlayer) CountItem(id, damage int32) int32 {
 	if p.sess == nil || id <= 0 {
@@ -694,6 +724,9 @@ func (w apiWorld) GetBlock(x, y, z int32) int32 { return world.Default.GetBlock(
 func (w apiWorld) GetMeta(x, y, z int32) int32  { return world.Default.GetMeta(x, y, z) }
 func (w apiWorld) HighestBlock(x, z int32) int32 {
 	return world.Default.HighestBlock(x, z)
+}
+func (w apiWorld) Spawn() ccapi.Vec3 {
+	return ccapi.Vec3{X: SpawnX, Y: spawnY(), Z: SpawnZ}
 }
 func (w apiWorld) SetBlock(x, y, z, id, meta int32) {
 	if w.listener != nil {

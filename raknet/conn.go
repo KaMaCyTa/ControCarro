@@ -29,7 +29,7 @@ const (
 	maxDatagramMTU = 1492
 
 	resendTimeout  = 350 * time.Millisecond
-	maxResendTries = 45
+	maxResendTries = 20
 
 	maxSplitParts       = 512
 	maxConcurrentSplits = 8
@@ -86,6 +86,7 @@ type Conn struct {
 
 	lastActivity time.Time
 	closed       bool
+	dead         bool
 }
 
 func NewConn(addr *net.UDPAddr, write WriteFunc) *Conn {
@@ -151,6 +152,13 @@ func (c *Conn) IsClosed() bool {
 	defer c.mu.Unlock()
 
 	return c.closed
+}
+
+func (c *Conn) Dead() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.dead
 }
 
 func (c *Conn) PendingBytes() int {
@@ -356,6 +364,7 @@ func (c *Conn) ResendLost(now time.Time) {
 
 		if p.tries >= maxResendTries {
 			delete(c.pending, seq)
+			c.dead = true
 			continue
 		}
 

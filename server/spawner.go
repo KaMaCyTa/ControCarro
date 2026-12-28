@@ -32,7 +32,6 @@ func (l *Engine) configureSpawnerFromEgg(s *Session, x, y, z int32, egg item.Sta
 	st.Delay = 20
 	w.SetSpawnerState(x, y, z, st)
 	l.broadcastInWorld(w, packet.BlockEntityData(x, y, z, w.SpawnerTileNBT(x, y, z)))
-	l.broadcastWorldLevelEvent(w, packet.LevelEventSoundPop, float32(x)+0.5, float32(y)+0.5, float32(z)+0.5, 0)
 	if s.GameMode() != 1 {
 		if l.consumeHeldItem(s, egg.ID, egg.Damage, 1) {
 			l.sendInventoryContent(s)

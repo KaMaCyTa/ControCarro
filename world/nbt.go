@@ -259,13 +259,19 @@ func spawnerTileNBT(x, y, z int32, st SpawnerState) []byte {
 	nbtInt(b, "z", z)
 	nbtByte(b, "isMovable", 1)
 	nbtInt(b, "EntityId", st.EntityID)
-	nbtShort(b, "Delay", st.Delay)
-	nbtShort(b, "MinSpawnDelay", st.MinSpawnDelay)
-	nbtShort(b, "MaxSpawnDelay", st.MaxSpawnDelay)
-	nbtShort(b, "SpawnCount", st.SpawnCount)
-	nbtShort(b, "MaxNearbyEntities", st.MaxNearbyEntities)
-	nbtShort(b, "RequiredPlayerRange", st.RequiredPlayerRange)
-	nbtShort(b, "SpawnRange", st.SpawnRange)
+	if st.EntityID <= 0 {
+		nbtShort(b, "Delay", 0)
+		nbtShort(b, "SpawnCount", 0)
+		nbtShort(b, "RequiredPlayerRange", 0)
+	} else {
+		nbtShort(b, "Delay", st.Delay)
+		nbtShort(b, "MinSpawnDelay", st.MinSpawnDelay)
+		nbtShort(b, "MaxSpawnDelay", st.MaxSpawnDelay)
+		nbtShort(b, "SpawnCount", st.SpawnCount)
+		nbtShort(b, "MaxNearbyEntities", st.MaxNearbyEntities)
+		nbtShort(b, "RequiredPlayerRange", st.RequiredPlayerRange)
+		nbtShort(b, "SpawnRange", st.SpawnRange)
+	}
 	b.WriteByte(tagEnd)
 	return b.Bytes()
 }

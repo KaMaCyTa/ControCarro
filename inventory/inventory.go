@@ -121,7 +121,7 @@ func (i *Inventory) DamageArmor(amount int32) bool {
 	defer i.mu.Unlock()
 	changed := false
 	for slot, stack := range i.armor {
-		if stack.Empty() {
+		if stack.Empty() || stack.ID == 444 {
 			continue
 		}
 		max := item.ArmorDurability(stack.ID)

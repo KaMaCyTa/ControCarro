@@ -102,6 +102,7 @@ func startGameInfo(sess *Session) packet.StartGameInfo {
 		WorldGameMode: clientFriendlyGameMode(int32(config.Properties.GameMode)),
 		Difficulty:    int32(config.Properties.Difficulty),
 		Seed:          int32(worldSeed),
+		Dimension:     sess.Dimension(),
 		Generator:     generator,
 		LevelName:     config.Properties.LevelName,
 	}

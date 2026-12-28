@@ -223,25 +223,26 @@ func (l *Engine) notifyExtraViewers(x, y, z int32) {
 }
 
 func (l *Engine) spillExtra(x, y, z int32) {
-	contents := world.TakeContainer(x, y, z)
-	for _, stack := range contents {
-		l.spawnDroppedItem(stack, float32(x)+.5, float32(y)+.8, float32(z)+.5, 0, .15, 0, PickupDelayBlock)
-	}
-	if l.sessions == nil {
-		return
-	}
-	for _, sess := range l.sessions.all() {
-		ax, ay, az, _, open := sess.OpenExtra()
-		if open && ax == x && ay == y && az == z {
-			window, _ := sess.ContainerWindowID()
-			l.returnAnvilInputs(sess)
-			l.returnEnchantInputs(sess)
-			sess.clearOpenExtra()
-			l.returnFloatingAfterClose(sess)
-			if window != 0 {
-				l.sendPackets(sess, packet.ContainerClose(window))
+	if l.sessions != nil {
+		for _, sess := range l.sessions.all() {
+			ax, ay, az, _, open := sess.OpenExtra()
+			if open && ax == x && ay == y && az == z {
+				window, _ := sess.ContainerWindowID()
+				l.returnAnvilInputs(sess)
+				l.returnEnchantInputs(sess)
+				sess.clearOpenExtra()
+				l.returnFloating(sess)
+				if window != 0 {
+					l.sendPackets(sess, packet.ContainerClose(window))
+				}
 			}
 		}
+	}
+	l.containerTxMu.Lock()
+	contents := world.TakeContainer(x, y, z)
+	l.containerTxMu.Unlock()
+	for _, stack := range contents {
+		l.spawnDroppedItem(stack, float32(x)+.5, float32(y)+.8, float32(z)+.5, 0, .15, 0, PickupDelayBlock)
 	}
 }
 

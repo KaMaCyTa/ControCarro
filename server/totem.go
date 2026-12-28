@@ -9,6 +9,8 @@
 package server
 
 import (
+	"math"
+
 	"ControCarro/combat"
 	"ControCarro/item"
 	"ControCarro/packet"
@@ -68,14 +70,28 @@ func (l *Engine) tryTotemRescue(s *Session, cause combat.Cause, amount float32) 
 	}
 	l.sendPackets(s, packet.HealthUpdate(s.EntityID, 1))
 
-	l.broadcast(packet.EntityEvent(s.EntityID, packet.EntityEventConsumeTotem, 0))
+	w := l.worldOf(s)
 	x, y, z := s.Position()
-	l.broadcast(packet.LevelEvent(packet.LevelEventSoundTotem, x, y+1, z, 0))
+	pkts := make([][]byte, 0, 26)
+	pkts = append(pkts,
+		packet.EntityEvent(s.EntityID, packet.EntityEventConsumeTotem, 0),
+		packet.LevelEvent(packet.LevelEventSoundTotem, x, y+1, z, 0),
+	)
+	for i := 0; i < 24; i++ {
+		angle := float64(i) * (2 * math.Pi / 12)
+		radius := float32(0.35 + 0.35*float64(i%3)/2.0)
+		dy := float32(0.4 + 1.1*float64(i)/23.0)
+		px := x + radius*float32(math.Cos(angle))
+		pz := z + radius*float32(math.Sin(angle))
+		pkts = append(pkts, packet.LevelEvent(packet.LevelEventParticleTotem, px, y+dy, pz, 0))
+	}
+	l.broadcastInWorldNear(w, x, z, 48, pkts...)
 	if offhand {
 		l.sendOffhandContent(s)
+		l.broadcastWorldExcept(s.WorldName(), s, l.offhandEquipmentPacket(s))
 	} else {
 		l.sendInventoryContent(s)
-		l.broadcastExcept(s, l.heldEquipmentPacket(s))
+		l.broadcastWorldExcept(s.WorldName(), s, l.heldEquipmentPacket(s))
 	}
 	return true
 }

@@ -58,16 +58,31 @@ func spawnY() float32 { return SpawnY }
 
 func ensureNotStuck(sess *Session) bool {
 	x, y, z := sess.Position()
+	w := world.Default
+	isNether := false
+	if mw, ok := world.Worlds.Get(sess.WorldName()); ok && mw != nil && mw.World != nil {
+		w = mw.World
+		isNether = mw.Dimension == world.DimensionNether
+	}
 
 	bx := int32(math.Floor(float64(x)))
 	bz := int32(math.Floor(float64(z)))
 
 	body := block.Box(float64(x)-0.3, float64(y), float64(z)-0.3, float64(x)+0.3, float64(y)+1.8, float64(z)+0.3)
-	if !world.Default.Collides(body) {
+	if !w.Collides(body) {
 		return false
 	}
 
-	surface := float32(world.Default.HighestBlock(bx, bz) + 1)
+	if isNether {
+		sx, sy, sz := w.FindSafeNetherSpawn(bx, bz, 8)
+		nx, ny, nz := float32(sx)+0.5, float32(sy), float32(sz)+0.5
+		sess.setPosition(nx, ny, nz, 0, 0)
+		sess.setMotion(0, 0, 0)
+		sess.resetFall(ny)
+		return true
+	}
+
+	surface := float32(w.HighestBlock(bx, bz) + 1)
 
 	sess.setPosition(x, surface, z, 0, 0)
 	sess.setMotion(0, 0, 0)
@@ -188,6 +203,28 @@ func (l *Engine) killPlayer(sess *Session, cause string) {
 	}
 
 	l.dismountSessionVehicle(sess, false)
+	l.returnAnvilInputs(sess)
+	l.returnEnchantInputs(sess)
+	if windowID, hasWin := sess.ContainerWindowID(); hasWin {
+		if cx, cy, cz, open := sess.OpenChest(); open {
+			sess.clearOpenChest()
+			if l.chestViewerCount(cx, cy, cz, nil) == 0 {
+				l.broadcastChestLid(cx, cy, cz, false)
+			}
+		}
+		sess.clearOpenFurnace()
+		if ax, ay, az, aid, open := sess.OpenExtra(); open {
+			if aid == world.BlockEnderChest && l.enderViewers(ax, ay, az, sess) == 0 {
+				l.broadcast(enderChestLidPacket(ax, ay, az, false), enderChestSoundPacket(ax, ay, az, false))
+			}
+			sess.clearOpenExtra()
+		}
+		l.closeVirtualChest(sess, false)
+		l.sendPackets(sess, packet.ContainerClose(windowID))
+	}
+	sess.setGliding(false)
+	sess.setSneaking(false)
+	sess.setSprinting(false)
 	if sess.burning() {
 		sess.extinguish()
 	}
@@ -214,18 +251,19 @@ func (l *Engine) killPlayer(sess *Session, cause string) {
 		xp = 91
 	}
 	if xp > 0 {
-		l.spawnXPOrb(x, y+0.2, z, xp)
+		l.spawnXPOrbInWorld(sess.WorldName(), x, y+0.2, z, xp)
 	}
 
 	l.savePlayer(sess)
 
 	w := l.worldOf(sess)
+	flagsPkt := packet.SetEntityFlags(sess.EntityID, sess.playerFlags())
 	l.sendPackets(sess,
 		packet.HealthUpdate(sess.EntityID, 0),
-		packet.PlayerFireData(sess.EntityID, false),
+		flagsPkt,
 	)
 	l.broadcastInWorld(w,
-		packet.PlayerFireData(sess.EntityID, false),
+		flagsPkt,
 		packet.EntityEvent(sess.EntityID, packet.EntityEventDeath, 0),
 	)
 
@@ -326,9 +364,11 @@ func (l *Engine) respawnPlayer(sess *Session) {
 		}
 
 		if crossDim {
+			sess.mu.Lock()
+			sess.dimChangingUntil = time.Now().Add(3 * time.Second)
+			sess.mu.Unlock()
+			l.sendPackets(sess, packet.ChangeDimension(targetDim, rx, ry, rz, true))
 			l.sendPackets(sess,
-				packet.ChangeDimension(targetDim, rx, ry, rz, true),
-				packet.PlayStatus(3),
 				makeChunkRadiusPkt(clientRadius),
 				packet.SetTime(world.Time()),
 			)
@@ -354,6 +394,9 @@ func (l *Engine) respawnPlayer(sess *Session) {
 		l.syncWeatherTo(sess)
 		l.queueChunks(sess, chunkCoord(rx), chunkCoord(rz), radius)
 		l.flushChunkQueue(sess, chunkBytesPerFlush*8)
+		if crossDim {
+			l.sendPackets(sess, packet.PlayStatus(3))
+		}
 	}
 
 	l.sendPackets(
@@ -362,7 +405,7 @@ func (l *Engine) respawnPlayer(sess *Session) {
 		packet.MovePlayerWithState(sess.EntityID, rx, ry, rz, yaw, pitch, packet.MovePlayerModeTeleport, false),
 		packet.HealthUpdate(sess.EntityID, packet.MaxHealth),
 		packet.UpdateExperience(sess.EntityID, level, progress),
-		packet.PlayerFireData(sess.EntityID, false),
+		packet.SetEntityFlags(sess.EntityID, sess.playerFlags()),
 	)
 
 	l.sendInventoryContent(sess)
@@ -376,12 +419,12 @@ func (l *Engine) respawnPlayer(sess *Session) {
 					continue
 				}
 				if strings.EqualFold(other.WorldName(), targetWorld) {
-					oUUID, oSkinID, oSkin := other.Profile()
+					oUUID, _, _ := other.Profile()
 					ox, oy, oz := other.Position()
 					oyaw, opitch := other.Rotation()
 					l.sendPackets(sess,
-						packet.PlayerListAdd(other.EntityID, oUUID, other.Name(), oSkinID, oSkin),
 						packet.AddPlayer(other.EntityID, oUUID, other.Name(), ox, oy, oz, oyaw, opitch),
+						packet.SetEntityFlags(other.EntityID, other.playerFlags()),
 						packet.MobArmorEquipment(other.EntityID, other.ArmorSnapshot()),
 						l.heldEquipmentPacket(other),
 						l.offhandEquipmentPacket(other),
@@ -392,11 +435,13 @@ func (l *Engine) respawnPlayer(sess *Session) {
 	}
 
 	if SendEntityData {
-		l.sendPackets(sess, packet.SetEntityData(sess.EntityID))
+		l.sendPackets(sess, packet.SetEntityDataWithName(sess.EntityID, sess.NameTag()))
 	}
 	l.syncPlayerFlags(sess)
 
 	if crossDim || crossWorld {
+		l.sendExistingDrops(sess)
+		l.sendExistingXPOrbs(sess)
 		l.sendExistingHolograms(sess)
 		l.sendExistingNPCs(sess)
 		l.sendExistingVehicles(sess)
@@ -429,6 +474,7 @@ func (l *Engine) checkBreathing(sess *Session) {
 		int32(math.Floor(eyeZ)),
 	)
 	inWater := headBlock == world.BlockWater || headBlock == 8
+	sess.setUnderwater(inWater)
 	if inWater {
 		sess.extinguish()
 	}
@@ -445,7 +491,8 @@ func (l *Engine) checkBreathing(sess *Session) {
 	if inWater && sess.hasEffect(effectWaterBreathing) {
 		air, changed, _ := sess.updateAir(false)
 		if changed {
-			l.sendPackets(sess, packet.SetEntityAir(sess.EntityID, air, true))
+			sess.setUnderwater(false)
+			l.sendPackets(sess, packet.SetEntityAirWithFlags(sess.EntityID, air, sess.playerFlags()))
 		}
 		return
 	}
@@ -458,8 +505,7 @@ func (l *Engine) checkBreathing(sess *Session) {
 	air, changed, drowning := sess.updateAir(inWater)
 
 	if changed {
-
-		l.sendPackets(sess, packet.SetEntityAir(sess.EntityID, air, !inWater))
+		l.sendPackets(sess, packet.SetEntityAirWithFlags(sess.EntityID, air, sess.playerFlags()))
 	}
 
 	if drowning {
@@ -481,7 +527,7 @@ func (l *Engine) checkEnvironmentalHazards(sess *Session) {
 	if water {
 		if sess.burning() {
 			sess.extinguish()
-			l.broadcastWorld(sess.WorldName(), packet.PlayerFireData(sess.EntityID, false))
+			l.broadcastWorld(sess.WorldName(), packet.SetEntityFlags(sess.EntityID, sess.playerFlags()))
 		}
 	}
 	switch {

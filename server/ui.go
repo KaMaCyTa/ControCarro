@@ -99,12 +99,15 @@ func (l *Engine) ShowBossBar(sess *Session, id, title string, healthPercent floa
 
 	if !exists {
 		l.sendPackets(sess,
-			packet.AddBossDummyEntity(eid, px, py-6, pz, title),
+			packet.AddBossDummyEntity(eid, px, py-6, pz, title, healthPercent),
+			packet.BossDummyHealth(eid, healthPercent),
 			packet.BossEventShow(eid, title, healthPercent, 0, color, 0),
 		)
 		return
 	}
 	l.sendPackets(sess,
+		packet.BossDummyTitle(eid, title),
+		packet.BossDummyHealth(eid, healthPercent),
 		packet.BossEventTitle(eid, title),
 		packet.BossEventHealth(eid, healthPercent),
 	)
@@ -246,6 +249,7 @@ func (l *Engine) clearHologramsFor(sess *Session, worldName string) {
 
 type virtualChestSession struct {
 	windowID  byte
+	worldName string
 	x, y, z   int32
 	openX     int32
 	double    bool
@@ -254,6 +258,64 @@ type virtualChestSession struct {
 	slots     []item.Stack
 	onClick   func(slot int32, stack item.Stack)
 	onClose   func()
+}
+
+func (s *Session) masksVirtualChestBlock(w *world.World, x, y, z int32) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	vc := s.virtualChest
+	if vc == nil {
+		s.mu.Unlock()
+		return false
+	}
+	vx, vy, vz, dbl, wn := vc.x, vc.y, vc.z, vc.double, vc.worldName
+	s.mu.Unlock()
+	if wn != "" && !strings.EqualFold(wn, worldNameFor(w)) {
+		return false
+	}
+	if z != vz || (y != vy && y != vy+1) {
+		return false
+	}
+	if x == vx {
+		return true
+	}
+	return dbl && x == vx+1
+}
+
+func (s *Session) virtualChestClosingDelay() time.Duration {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	until := s.virtualChestClosingUntil
+	s.mu.Unlock()
+	if until.IsZero() {
+		return 0
+	}
+	rem := time.Until(until)
+	if rem <= 0 {
+		return 0
+	}
+	return rem
+}
+
+func (s *Session) virtualChestOutOfRange(x, y, z float32) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	vc := s.virtualChest
+	if vc == nil {
+		s.mu.Unlock()
+		return false
+	}
+	dx := x - (float32(vc.x) + 0.5)
+	dy := (y + packet.EyeHeight) - (float32(vc.y) + 0.5)
+	dz := z - (float32(vc.z) + 0.5)
+	s.mu.Unlock()
+	return dx*dx+dy*dy+dz*dz > 49.0
 }
 
 func (s *Session) hasVirtualChest() bool {
@@ -368,12 +430,12 @@ func (l *Engine) OpenVirtualChestWithOptions(sess *Session, title string, double
 	if double && (vx&15) == 15 {
 		vx--
 	}
-	vy := int32(math.Floor(float64(py))) - 3
-	if vy < 1 {
-		vy = int32(math.Floor(float64(py))) + 3
-	}
+	vy := int32(math.Floor(float64(py))) + 3
 	if vy >= world.Height-2 {
-		vy = world.Height - 3
+		vy = int32(math.Floor(float64(py))) - 4
+	}
+	if vy < 1 {
+		vy = 1
 	}
 	vz := int32(math.Floor(float64(pz)))
 
@@ -393,6 +455,7 @@ func (l *Engine) OpenVirtualChestWithOptions(sess *Session, title string, double
 
 	vc := &virtualChestSession{
 		windowID:  0,
+		worldName: sess.WorldName(),
 		x:         vx,
 		y:         vy,
 		z:         vz,
@@ -455,6 +518,7 @@ func (l *Engine) OpenVirtualChestWithOptions(sess *Session, title string, double
 }
 
 func (l *Engine) handleVirtualChestSlot(sess *Session, windowID byte, stream *protocol.Reader) bool {
+	now := time.Now()
 	sess.mu.Lock()
 	vc := sess.virtualChest
 	if vc == nil || vc.windowID != windowID {
@@ -465,12 +529,21 @@ func (l *Engine) handleVirtualChestSlot(sess *Session, windowID byte, stream *pr
 	copy(slotsCopy, vc.slots)
 	allowTake := vc.allowTake
 	cb := vc.onClick
+	debounced := !allowTake && !sess.virtualChestLastClick.IsZero() && now.Sub(sess.virtualChestLastClick) < 200*time.Millisecond
+	if !debounced {
+		sess.virtualChestLastClick = now
+	}
 	sess.mu.Unlock()
 
 	slot := stream.SignedVarInt()
 	_ = stream.SignedVarInt()
 	incoming := readSlot(stream)
 	if stream.Err() != nil {
+		return true
+	}
+	if debounced {
+		l.sendPackets(sess, packet.ContainerContent(windowID, sess.EntityID, slotsCopy))
+		l.sendInventoryContent(sess)
 		return true
 	}
 
@@ -525,6 +598,10 @@ func (l *Engine) handleVirtualChestSlot(sess *Session, windowID byte, stream *pr
 }
 
 func (l *Engine) closeVirtualChest(sess *Session, sendClosePacket bool) bool {
+	return l.closeVirtualChestWithDelay(sess, sendClosePacket, false)
+}
+
+func (l *Engine) closeVirtualChestWithDelay(sess *Session, sendClosePacket bool, delayClose bool) bool {
 	if sess == nil {
 		return false
 	}
@@ -538,17 +615,16 @@ func (l *Engine) closeVirtualChest(sess *Session, sendClosePacket bool) bool {
 	if !sess.chestOpen && !sess.furnaceOpen && !sess.extraOpen {
 		sess.containerWindowID = 0
 	}
-	sess.mu.Unlock()
-
-	if !sess.isClosed() {
-		if sendClosePacket {
-			l.sendPackets(sess, packet.ContainerClose(vc.windowID))
-		}
-		l.sendInventoryContent(sess)
+	if sendClosePacket && delayClose && l.conn != nil {
+		sess.virtualChestClosingUntil = time.Now().Add(250 * time.Millisecond)
 	}
+	sess.mu.Unlock()
 
 	restoreBlocks := func() {
 		if sess.isClosed() {
+			return
+		}
+		if vc.worldName != "" && !strings.EqualFold(sess.WorldName(), vc.worldName) {
 			return
 		}
 		sess.mu.Lock()
@@ -557,7 +633,7 @@ func (l *Engine) closeVirtualChest(sess *Session, sendClosePacket bool) bool {
 		if replacedSame {
 			return
 		}
-		w := l.worldOf(sess)
+		w := l.dropWorld(vc.worldName)
 		realID := w.GetBlock(vc.x, vc.y, vc.z)
 		realMeta := w.GetMeta(vc.x, vc.y, vc.z)
 		aboveID := w.GetBlock(vc.x, vc.y+1, vc.z)
@@ -579,10 +655,28 @@ func (l *Engine) closeVirtualChest(sess *Session, sendClosePacket bool) bool {
 		l.sendPackets(sess, pkts...)
 	}
 
-	if l.conn == nil || !sendClosePacket {
-		restoreBlocks()
-	} else {
-		time.AfterFunc(150*time.Millisecond, restoreBlocks)
+	if !sess.isClosed() {
+		if sendClosePacket && delayClose && l.conn != nil {
+			winID := vc.windowID
+			time.AfterFunc(100*time.Millisecond, func() {
+				if sess.isClosed() {
+					return
+				}
+				l.sendPackets(sess, packet.ContainerClose(winID))
+				l.sendInventoryContent(sess)
+				time.AfterFunc(150*time.Millisecond, restoreBlocks)
+			})
+		} else {
+			if sendClosePacket {
+				l.sendPackets(sess, packet.ContainerClose(vc.windowID))
+			}
+			l.sendInventoryContent(sess)
+			if l.conn == nil || !sendClosePacket {
+				restoreBlocks()
+			} else {
+				time.AfterFunc(150*time.Millisecond, restoreBlocks)
+			}
+		}
 	}
 
 	if vc.onClose != nil {

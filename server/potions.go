@@ -270,7 +270,7 @@ func (l *Engine) throwSplashPotion(sess *Session) {
 	vx := float32(-math.Sin(yr) * math.Cos(pr) * speed)
 	vy := float32(-math.Sin(pr)*speed + 0.12)
 	vz := float32(math.Cos(yr) * math.Cos(pr) * speed)
-	l.spawnSimpleProjectileMeta(entitySplashPot, meta, sess.EntityID, x, y+packet.EyeHeight-0.2, z, vx, vy, vz)
+	l.spawnSimpleProjectileMetaInWorld(sess.WorldName(), entitySplashPot, meta, sess.EntityID, x, y+packet.EyeHeight-0.2, z, vx, vy, vz)
 	l.broadcastInWorldNear(l.worldOf(sess), x, z, 48, throwSoundPacket(x, y, z))
 }
 

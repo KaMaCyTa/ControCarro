@@ -277,7 +277,7 @@ func (l *Engine) throwItem(sess *Session, stack item.Stack, x, y, z float32) {
 	velY := float32(-math.Sin(pitchRad) * 0.4)
 	velZ := float32(xz * math.Cos(yawRad) * 0.4)
 
-	l.spawnDroppedItem(stack, x, y+1.3, z, velX, velY, velZ, PickupDelayThrown)
+	l.spawnDroppedItemInWorld(sess.WorldName(), stack, x, y+1.3, z, velX, velY, velZ, PickupDelayThrown)
 
 	logger.Debug("%s dropped id=%d count=%d", sess.Name(), stack.ID, stack.Count)
 }

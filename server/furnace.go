@@ -115,7 +115,9 @@ func furnaceSlots(x, y, z int32) []item.Stack {
 }
 
 func (l *Engine) tickFurnaces() {
+	l.containerTxMu.Lock()
 	results := world.TickFurnaces()
+	l.containerTxMu.Unlock()
 
 	if len(results) == 0 {
 		return
@@ -161,7 +163,22 @@ func (l *Engine) tickFurnaces() {
 }
 
 func (l *Engine) spillFurnace(x, y, z int32) {
-	for _, stack := range world.TakeFurnace(x, y, z) {
+	if l.sessions != nil {
+		for _, s := range l.sessions.all() {
+			if fx, fy, fz, ok := s.OpenFurnace(); ok && fx == x && fy == y && fz == z {
+				windowID, _ := s.ContainerWindowID()
+				s.clearOpenFurnace()
+				l.returnFloating(s)
+				if windowID != 0 {
+					l.sendPackets(s, packet.ContainerClose(windowID))
+				}
+			}
+		}
+	}
+	l.containerTxMu.Lock()
+	contents := world.TakeFurnace(x, y, z)
+	l.containerTxMu.Unlock()
+	for _, stack := range contents {
 		l.spawnDroppedItem(
 			stack,
 			float32(x)+0.5,
@@ -170,18 +187,5 @@ func (l *Engine) spillFurnace(x, y, z int32) {
 			0, 0.15, 0,
 			PickupDelayBlock,
 		)
-	}
-	if l.sessions == nil {
-		return
-	}
-	for _, s := range l.sessions.all() {
-		if fx, fy, fz, ok := s.OpenFurnace(); ok && fx == x && fy == y && fz == z {
-			windowID, _ := s.ContainerWindowID()
-			s.clearOpenFurnace()
-			l.returnFloatingAfterClose(s)
-			if windowID != 0 {
-				l.sendPackets(s, packet.ContainerClose(windowID))
-			}
-		}
 	}
 }

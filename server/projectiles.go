@@ -18,6 +18,7 @@ import (
 	ccentity "ControCarro/entity"
 	"ControCarro/inventory"
 	"ControCarro/item"
+	"ControCarro/lang"
 	"ControCarro/mobs"
 	"ControCarro/packet"
 	"ControCarro/world"
@@ -34,19 +35,25 @@ const (
 type simpleProjectile struct {
 	id, kind, meta int32
 	ownerEID       int64
+	worldName      string
 	x, y, z        float32
 	vx, vy, vz     float32
 	spawned        time.Time
 }
 
 func (l *Engine) spawnSimpleProjectile(kind int32, x, y, z, vx, vy, vz float32) {
-	l.spawnSimpleProjectileMeta(kind, 0, 0, x, y, z, vx, vy, vz)
+	l.spawnSimpleProjectileMetaInWorld("", kind, 0, 0, x, y, z, vx, vy, vz)
 }
 
 func (l *Engine) spawnSimpleProjectileMeta(kind, meta int32, ownerEID int64, x, y, z, vx, vy, vz float32) {
+	l.spawnSimpleProjectileMetaInWorld("", kind, meta, ownerEID, x, y, z, vx, vy, vz)
+}
+
+func (l *Engine) spawnSimpleProjectileMetaInWorld(worldName string, kind, meta int32, ownerEID int64, x, y, z, vx, vy, vz float32) {
 	if l.entities == nil {
 		return
 	}
+	w := l.dropWorld(worldName)
 	managed := l.entities.Spawn(ccentity.KindProjectile, ccentity.Vec3{X: x, Y: y, Z: z})
 	rt := l.rtState()
 	rt.projectilesMu.Lock()
@@ -54,16 +61,16 @@ func (l *Engine) spawnSimpleProjectileMeta(kind, meta int32, ownerEID int64, x, 
 		rt.simple = make(map[int32]*simpleProjectile)
 	}
 	rt.simple[managed.ID] = &simpleProjectile{
-		id: managed.ID, kind: kind, meta: meta, ownerEID: ownerEID,
+		id: managed.ID, kind: kind, meta: meta, ownerEID: ownerEID, worldName: worldName,
 		x: x, y: y, z: z, vx: vx, vy: vy, vz: vz, spawned: time.Now(),
 	}
 	rt.projectilesMu.Unlock()
 	yaw, pitch := arrowRotation(vx, vy, vz)
 	if kind == entitySplashPot {
-		l.broadcast(packet.AddSplashPotion(managed.ID, x, y, z, vx, vy, vz, yaw, pitch, meta))
+		l.broadcastInWorld(w, packet.AddSplashPotion(managed.ID, x, y, z, vx, vy, vz, yaw, pitch, meta))
 		return
 	}
-	l.broadcast(packet.AddEntity(managed.ID, uint32(kind), x, y, z, vx, vy, vz, yaw, pitch))
+	l.broadcastInWorld(w, packet.AddEntity(managed.ID, uint32(kind), x, y, z, vx, vy, vz, yaw, pitch))
 }
 
 func throwSoundPacket(x, y, z float32) []byte {
@@ -89,7 +96,7 @@ func (l *Engine) throwSimpleItem(sess *Session, itemID, entityKind int32, speed 
 	vx := float32(-math.Sin(yr) * math.Cos(pr) * speed)
 	vy := float32(-math.Sin(pr)*speed + 0.08)
 	vz := float32(math.Cos(yr) * math.Cos(pr) * speed)
-	l.spawnSimpleProjectileMeta(entityKind, stack.Damage, sess.EntityID, x, y+packet.EyeHeight-0.15, z, vx, vy, vz)
+	l.spawnSimpleProjectileMetaInWorld(sess.WorldName(), entityKind, stack.Damage, sess.EntityID, x, y+packet.EyeHeight-0.15, z, vx, vy, vz)
 	l.broadcastInWorldNear(l.worldOf(sess), x, z, 48, throwSoundPacket(x, y, z))
 }
 
@@ -124,7 +131,7 @@ func (l *Engine) throwExperienceBottle(sess *Session) {
 	vx := float32(-math.Sin(yr) * math.Cos(pr) * speed)
 	vy := float32(-math.Sin(pr)*speed + 0.1)
 	vz := float32(math.Cos(yr) * math.Cos(pr) * speed)
-	l.spawnSimpleProjectile(68, x, y+packet.EyeHeight-0.2, z, vx, vy, vz)
+	l.spawnSimpleProjectileMetaInWorld(sess.WorldName(), 68, 0, sess.EntityID, x, y+packet.EyeHeight-0.2, z, vx, vy, vz)
 	l.broadcastInWorldNear(l.worldOf(sess), x, z, 48, throwSoundPacket(x, y, z))
 }
 
@@ -247,11 +254,18 @@ func (l *Engine) releaseBow(sess *Session) {
 	}
 }
 
-func projectilePassable(x, y, z float32) bool {
-	return !world.Default.PointCollides(float64(x), float64(y), float64(z))
+func projectilePassableInWorld(w *world.World, x, y, z float32) bool {
+	if w == nil {
+		w = world.Default
+	}
+	return !w.PointCollides(float64(x), float64(y), float64(z))
 }
 
 func arrowCollisionPoint(px, py, pz, nx, ny, nz float32) (float32, float32, float32, bool) {
+	return arrowCollisionPointInWorld(world.Default, px, py, pz, nx, ny, nz)
+}
+
+func arrowCollisionPointInWorld(w *world.World, px, py, pz, nx, ny, nz float32) (float32, float32, float32, bool) {
 	dx, dy, dz := nx-px, ny-py, nz-pz
 	dist := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
 	steps := int(math.Ceil(float64(dist / 0.2)))
@@ -263,7 +277,7 @@ func arrowCollisionPoint(px, py, pz, nx, ny, nz float32) (float32, float32, floa
 	for i := 1; i <= steps; i++ {
 		t := float32(i) / float32(steps)
 		x, y, z := px+dx*t, py+dy*t, pz+dz*t
-		if projectilePassable(x, y, z) {
+		if projectilePassableInWorld(w, x, y, z) {
 			lastT = t
 			continue
 		}
@@ -272,7 +286,7 @@ func arrowCollisionPoint(px, py, pz, nx, ny, nz float32) (float32, float32, floa
 		for j := 0; j < 8; j++ {
 			m := (lo + hi) * 0.5
 			mx, my, mz := px+dx*m, py+dy*m, pz+dz*m
-			if projectilePassable(mx, my, mz) {
+			if projectilePassableInWorld(w, mx, my, mz) {
 				lo = m
 			} else {
 				hi = m
@@ -299,6 +313,7 @@ func (l *Engine) updateProjectiles() {
 	type simpleImpact struct {
 		kind, meta int32
 		ownerEID   int64
+		worldName  string
 		x, y, z    float32
 		vx, vz     float32
 	}
@@ -349,8 +364,8 @@ func (l *Engine) updateProjectiles() {
 			continue
 		}
 		nx, ny, nz := p.x+p.vx, p.y+p.vy, p.z+p.vz
-		if ix, iy, iz, hit := arrowCollisionPoint(p.x, p.y, p.z, nx, ny, nz); hit {
-			simpleImpacts = append(simpleImpacts, simpleImpact{kind: p.kind, meta: p.meta, ownerEID: p.ownerEID, x: ix, y: iy, z: iz, vx: p.vx, vz: p.vz})
+		if ix, iy, iz, hit := arrowCollisionPointInWorld(l.dropWorld(p.worldName), p.x, p.y, p.z, nx, ny, nz); hit {
+			simpleImpacts = append(simpleImpacts, simpleImpact{kind: p.kind, meta: p.meta, ownerEID: p.ownerEID, worldName: p.worldName, x: ix, y: iy, z: iz, vx: p.vx, vz: p.vz})
 			remove = append(remove, removal{id})
 			delete(rt.simple, id)
 			continue
@@ -408,6 +423,10 @@ func (l *Engine) updateProjectiles() {
 			name := "был застрелен"
 			if attacker != nil {
 				name = "был застрелен игроком " + attacker.Name()
+			} else if l.mobs != nil {
+				if shooter, ok := l.mobs.Get(int32(a.OwnerEID)); ok && shooter.Type == mobs.Skeleton {
+					name = lang.T("death.mob.skeleton")
+				}
 			}
 			if attacker != nil && !l.gameRuleBool("pvp") && target.EntityID != a.OwnerEID {
 				continue
@@ -450,7 +469,7 @@ func (l *Engine) updateProjectiles() {
 			if target.EntityID == p.ownerEID && time.Since(p.spawned) < 350*time.Millisecond {
 				continue
 			}
-			if target.IsDead() || target.State() != StateSpawned || target.GameMode() == 3 {
+			if target.IsDead() || target.State() != StateSpawned || target.GameMode() == 3 || l.worldOf(target) != l.dropWorld(p.worldName) {
 				continue
 			}
 			tx, ty, tz := target.Position()
@@ -499,7 +518,7 @@ func (l *Engine) updateProjectiles() {
 			}
 		}
 		if hitActor {
-			simpleImpacts = append(simpleImpacts, simpleImpact{kind: p.kind, meta: p.meta, ownerEID: p.ownerEID, x: p.x, y: p.y, z: p.z, vx: p.vx, vz: p.vz})
+			simpleImpacts = append(simpleImpacts, simpleImpact{kind: p.kind, meta: p.meta, ownerEID: p.ownerEID, worldName: p.worldName, x: p.x, y: p.y, z: p.z, vx: p.vx, vz: p.vz})
 			hitSimpleIDs = append(hitSimpleIDs, p.id)
 			remove = append(remove, removal{p.id})
 		} else {

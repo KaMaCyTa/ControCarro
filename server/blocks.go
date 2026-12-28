@@ -41,6 +41,8 @@ const (
 	ActionStopSprint    = 10
 	ActionStartSneak    = 11
 	ActionStopSneak     = 12
+	ActionStartGlide    = 15
+	ActionStopGlide     = 16
 	ActionContinueBreak = 18
 )
 
@@ -174,7 +176,7 @@ func (l *Engine) applyBlock(actor *Session, x, y, z, id, meta int32) {
 	}
 
 	if BroadcastBlockUpdates {
-		l.broadcastInWorld(w, packet.UpdateBlock(x, y, z, id, meta))
+		l.broadcastBlockUpdate(w, x, y, z, id, meta)
 	}
 	if w == world.Default && (oldID != id || oldMeta != (meta&0x0f)) {
 		l.settleFarmingAround(x, y, z)
@@ -213,6 +215,20 @@ func (l *Engine) handlePlayerAction(sess *Session, packetData []byte) {
 	}
 
 	if isRespawnAction(action) {
+		sess.mu.Lock()
+		changing := !sess.dimChangingUntil.IsZero() && time.Now().Before(sess.dimChangingUntil)
+		if changing {
+			sess.dimChangingUntil = time.Time{}
+		}
+		sess.mu.Unlock()
+		if changing {
+			px, py, pz := sess.Position()
+			yaw, pitch := sess.Rotation()
+			l.sendPackets(sess,
+				packet.PlayStatus(3),
+				packet.MovePlayerWithState(sess.EntityID, px, py, pz, yaw, pitch, packet.MovePlayerModeTeleport, false),
+			)
+		}
 		return
 	}
 	if action == ActionReleaseItem {
@@ -225,9 +241,11 @@ func (l *Engine) handlePlayerAction(sess *Session, packetData []byte) {
 	switch action {
 	case ActionStartSneak:
 		sess.setSneaking(true)
+		l.broadcastPlayerActionFlags(sess)
 		return
 	case ActionStopSneak:
 		sess.setSneaking(false)
+		l.broadcastPlayerActionFlags(sess)
 		return
 	case ActionJump:
 		amount := float32(exhaustionJump)
@@ -239,10 +257,27 @@ func (l *Engine) handlePlayerAction(sess *Session, packetData []byte) {
 	case ActionStartSprint:
 		if sess.CanSprint() {
 			sess.setSprinting(true)
+			l.broadcastPlayerActionFlags(sess)
 		}
 		return
 	case ActionStopSprint:
 		sess.setSprinting(false)
+		l.broadcastPlayerActionFlags(sess)
+		return
+	case ActionStartGlide:
+		chest := sess.inventoryStore().ArmorSlot(1)
+		if chest.ID == 444 && (chest.Damage < 431 || sess.GameMode() == 1) {
+			sess.setGliding(true)
+			sess.resetFallCurrent()
+			l.broadcastPlayerActionFlags(sess)
+		} else {
+			sess.setGliding(false)
+			l.sendPackets(sess, packet.SetEntityFlags(sess.EntityID, sess.playerFlags()))
+		}
+		return
+	case ActionStopGlide:
+		sess.setGliding(false)
+		l.broadcastPlayerActionFlags(sess)
 		return
 	}
 
@@ -496,9 +531,12 @@ func (l *Engine) handleRemoveBlock(sess *Session, packetData []byte) {
 		}
 	}
 
+	if blockID == world.BlockMobSpawner {
+		w.ClearSpawnerState(x, y, z)
+	}
 	if sess.GameMode() == 0 {
 		if xp := blockExperience(blockID); xp > 0 {
-			l.spawnXPOrb(float32(x)+0.5, float32(y)+1, float32(z)+0.5, xp)
+			l.spawnXPOrbInWorld(sess.WorldName(), float32(x)+0.5, float32(y)+1, float32(z)+0.5, xp)
 		}
 	}
 

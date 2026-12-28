@@ -26,29 +26,49 @@ func (l *Engine) announceJoin(sess *Session) {
 
 	selfEntry := packet.PlayerListAdd(sess.EntityID, uuid, sess.Name(), skinID, skin)
 
-	l.sendPackets(sess, selfEntry)
-
 	l.broadcastExcept(sess, selfEntry)
 	l.broadcastWorldExcept(sess.WorldName(), sess,
 		packet.AddPlayer(sess.EntityID, uuid, sess.Name(), x, y, z, yaw, pitch),
+		packet.SetEntityFlags(sess.EntityID, sess.playerFlags()),
 		packet.MobArmorEquipment(sess.EntityID, sess.ArmorSnapshot()),
 		l.heldEquipmentPacket(sess),
 		l.offhandEquipmentPacket(sess),
 	)
 
+	listEntries := make([]packet.PlayerListEntry, 0, len(others))
+	listEntries = append(listEntries, packet.PlayerListEntry{
+		EntityID: sess.EntityID,
+		UUID:     uuid,
+		Name:     sess.Name(),
+		SkinID:   skinID,
+		Skin:     skin,
+	})
 	for _, other := range others {
 		if other == sess || other.State() != StateSpawned {
 			continue
 		}
-
-		ox, oy, oz := other.Position()
-		oyaw, opitch := other.Rotation()
 		ouuid, oskinID, oskin := other.Profile()
+		listEntries = append(listEntries, packet.PlayerListEntry{
+			EntityID: other.EntityID,
+			UUID:     ouuid,
+			Name:     other.Name(),
+			SkinID:   oskinID,
+			Skin:     oskin,
+		})
+	}
+	l.sendPackets(sess, packet.PlayerListAddBatch(listEntries))
 
-		l.sendPackets(sess, packet.PlayerListAdd(other.EntityID, ouuid, other.Name(), oskinID, oskin))
+	for _, other := range others {
+		if other == sess || other.State() != StateSpawned {
+			continue
+		}
 		if other.WorldName() == sess.WorldName() {
+			ox, oy, oz := other.Position()
+			oyaw, opitch := other.Rotation()
+			ouuid, _, _ := other.Profile()
 			l.sendPackets(sess,
 				packet.AddPlayer(other.EntityID, ouuid, other.Name(), ox, oy, oz, oyaw, opitch),
+				packet.SetEntityFlags(other.EntityID, other.playerFlags()),
 				packet.MobArmorEquipment(other.EntityID, other.ArmorSnapshot()),
 				l.heldEquipmentPacket(other),
 				l.offhandEquipmentPacket(other),
@@ -106,7 +126,7 @@ func (l *Engine) respawnPlayerForViewers(sess *Session) {
 	}
 	x, y, z := sess.Position()
 	yaw, pitch := sess.Rotation()
-	uuid, skinID, skin := sess.Profile()
+	uuid, _, _ := sess.Profile()
 	worldName := sess.WorldName()
 	for _, viewer := range l.sessions.all() {
 		if viewer == nil || viewer == sess || viewer.State() != StateSpawned || viewer.isClosed() {
@@ -118,8 +138,8 @@ func (l *Engine) respawnPlayerForViewers(sess *Session) {
 		}
 		l.sendPackets(viewer,
 			packet.RemoveEntity(int32(sess.EntityID)),
-			packet.PlayerListAdd(sess.EntityID, uuid, sess.Name(), skinID, skin),
 			packet.AddPlayer(sess.EntityID, uuid, sess.Name(), x, y, z, yaw, pitch),
+			packet.SetEntityFlags(sess.EntityID, sess.playerFlags()),
 			packet.MobArmorEquipment(sess.EntityID, sess.ArmorSnapshot()),
 			l.heldEquipmentPacket(sess),
 			l.offhandEquipmentPacket(sess),

@@ -18,7 +18,7 @@ import (
 )
 
 func (l *Engine) checkMovementAntiCheat(sess *Session, oldX, oldY, oldZ, x, y, z float32, onGround bool) bool {
-	if !config.Core.Settings.AntiCheat || sess == nil || sess.GameMode() == 1 || sess.GameMode() == 3 {
+	if !config.Core.Settings.AntiCheat || sess == nil || sess.GameMode() == 1 || sess.GameMode() == 3 || sess.Gliding() {
 		return true
 	}
 	now := time.Now()

@@ -194,6 +194,18 @@ func (s *PermissionStore) Unset(player, node string) bool {
 	return existed
 }
 
+func (s *PermissionStore) Clear(player string) bool {
+	player = normalizePermissionName(player)
+	s.mu.Lock()
+	_, existed := s.players[player]
+	delete(s.players, player)
+	s.mu.Unlock()
+	if existed {
+		_ = s.save()
+	}
+	return existed
+}
+
 func (s *PermissionStore) Explicit(player, node string) (bool, bool) {
 	player = normalizePermissionName(player)
 	node = normalizePermissionNode(node)

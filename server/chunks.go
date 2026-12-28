@@ -284,7 +284,7 @@ func (l *Engine) handleMovePlayer(sess *Session, packetData []byte) {
 
 	predictionDiff := movementDistanceSquared(result.x, result.y, result.z, x, y, z)
 	if sess.GameMode()&1 == 0 && predictionDiff > movementIllegalDiffSquared {
-		if !safeClientMovementInWorld(w, oldX, oldY, oldZ, x, y, z) {
+		if !sess.Gliding() && !safeClientMovementInWorld(w, oldX, oldY, oldZ, x, y, z) {
 			l.rejectMovement(sess, "server collision prediction rejected movement")
 			return
 		}
@@ -315,6 +315,9 @@ func (l *Engine) handleMovePlayer(sess *Session, packetData []byte) {
 	sess.setPosition(x, y, z, yaw, pitch)
 	sess.setMotion(x-oldX, y-oldY, z-oldZ)
 	sess.setMovementYSize(result.ySize)
+	if sess.virtualChestOutOfRange(x, y, z) {
+		l.closeVirtualChest(sess, true)
+	}
 	if l.entities != nil {
 		l.entities.Update(int32(sess.EntityID), func(e *entity.Entity) { e.Position = entity.Vec3{X: x, Y: y, Z: z} })
 	}
@@ -325,6 +328,10 @@ func (l *Engine) handleMovePlayer(sess *Session, packetData []byte) {
 		l.trampleFarmlandOnLanding(sess, x, y, z, wasOnGround, serverOnGround, float32(result.verticalMove))
 
 		l.handleFall(sess, y-oldY, serverOnGround)
+	}
+	if serverOnGround && sess.Gliding() {
+		sess.setGliding(false)
+		l.broadcastPlayerActionFlags(sess)
 	}
 
 	horizontalDistance := math.Sqrt(float64(x-oldX)*float64(x-oldX) + float64(z-oldZ)*float64(z-oldZ))

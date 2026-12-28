@@ -13,6 +13,7 @@ import (
 	"ControCarro/logger"
 	"ControCarro/packet"
 	"ControCarro/playerdata"
+	"ControCarro/world"
 )
 
 func (s *Session) snapshotData() playerdata.Data {
@@ -30,7 +31,10 @@ func (s *Session) snapshotData() playerdata.Data {
 	for name, value := range s.achievements {
 		achievements[name] = value
 	}
-	levelName := s.levelName
+	levelName := s.worldName
+	if levelName == "" {
+		levelName = s.levelName
+	}
 	if levelName == "" {
 		levelName = config.Properties.LevelName
 	}
@@ -95,6 +99,21 @@ func (s *Session) restoreData(d playerdata.Data) {
 	s.firstPlayed = d.FirstPlayed
 	s.lastPlayed = d.LastPlayed
 	s.levelName = d.Level
+	if mw, ok := world.Worlds.Get(d.Level); ok && mw != nil {
+		s.worldName = mw.Name
+		s.dimension = int32(mw.Dimension)
+	} else {
+		if primary := world.Worlds.Primary(); primary != nil {
+			s.worldName = primary.Name
+			s.dimension = int32(primary.Dimension)
+		} else {
+			s.worldName = config.Properties.LevelName
+			s.dimension = 0
+		}
+		if d.Level != "" && d.Level != s.worldName {
+			s.x, s.y, s.z = SpawnX, spawnY(), SpawnZ
+		}
+	}
 
 	if d.Health <= 0 {
 		s.health = packet.MaxHealth

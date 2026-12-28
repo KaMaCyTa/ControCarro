@@ -251,10 +251,9 @@ func (l *Engine) syncPlayerFlags(sess *Session) {
 	if sess == nil || sess.isClosed() {
 		return
 	}
-	pk := packet.PlayerMetadata(
+	pk := packet.PlayerMetadataWithFlags(
 		sess.EntityID,
-		sess.burning(),
-		sess.hasEffect(effectInvisibility),
+		sess.playerFlags(),
 		sess.blendedEffectColor(),
 		false,
 	)
@@ -263,6 +262,13 @@ func (l *Engine) syncPlayerFlags(sess *Session) {
 	} else {
 		l.sendPackets(sess, pk)
 	}
+}
+
+func (l *Engine) broadcastPlayerActionFlags(sess *Session) {
+	if sess == nil || sess.isClosed() || l.sessions == nil {
+		return
+	}
+	l.broadcastWorldExcept(sess.WorldName(), sess, packet.SetEntityFlags(sess.EntityID, sess.playerFlags()))
 }
 
 func (l *Engine) applyEffect(sess *Session, eff playerdata.Effect) {

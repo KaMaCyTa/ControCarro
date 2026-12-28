@@ -18,17 +18,60 @@ import (
 	"time"
 )
 
+func (l *Engine) busyContainerCoords() map[[3]int32]bool {
+	if l.sessions == nil {
+		return nil
+	}
+	var busy map[[3]int32]bool
+	mark := func(x, y, z int32) {
+		if busy == nil {
+			busy = make(map[[3]int32]bool)
+		}
+		busy[[3]int32{x, y, z}] = true
+		if isChestID(world.Default.GetBlock(x, y, z)) {
+			px, py, pz := world.ChestPrimary(x, y, z)
+			busy[[3]int32{px, py, pz}] = true
+			if sx, sy, sz, paired := world.ChestPair(px, py, pz); paired {
+				busy[[3]int32{sx, sy, sz}] = true
+			}
+		}
+	}
+	for _, s := range l.sessions.all() {
+		if s == nil || s.isClosed() {
+			continue
+		}
+		s.txMu.Lock()
+		for _, tx := range s.pendingTx {
+			if tx != nil && tx.state == transactionPending && tx.kind == transactionSlot && isSharedContainerTarget(tx.target) {
+				mark(tx.target.x, tx.target.y, tx.target.z)
+			}
+		}
+		s.txMu.Unlock()
+	}
+	return busy
+}
+
 func (l *Engine) tickAdvancedContainers(tick int64) {
-	for _, p := range world.TickBrewing() {
+	busy := l.busyContainerCoords()
+	skip := func(x, y, z int32) bool {
+		return busy != nil && busy[[3]int32{x, y, z}]
+	}
+
+	l.containerTxMu.Lock()
+	brewChanges := world.TickBrewing()
+	hopperChanges := world.TickHoppersFiltered(tick, skip)
+	l.containerTxMu.Unlock()
+
+	for _, p := range brewChanges {
 		l.notifyExtraViewers(p[0], p[1], p[2])
 	}
-	for _, p := range world.TickHoppers(tick) {
+	for _, p := range hopperChanges {
 		l.refreshContainerViewers(p.X, p.Y, p.Z)
 	}
 	if tick%8 == 0 {
-		l.pickupHopperDrops()
+		l.pickupHopperDrops(skip)
 	}
-	l.tickContainerPower()
+	l.tickContainerPower(skip)
 }
 
 func (l *Engine) refreshContainerViewers(x, y, z int32) {
@@ -49,7 +92,7 @@ func (l *Engine) refreshContainerViewers(x, y, z int32) {
 	l.notifyExtraViewers(x, y, z)
 }
 
-func (l *Engine) pickupHopperDrops() {
+func (l *Engine) pickupHopperDrops(skip func(x, y, z int32) bool) {
 
 	changes := map[[3]int32]bool{}
 	var removed []int32
@@ -62,13 +105,18 @@ func (l *Engine) pickupHopperDrops() {
 		if world.Default.GetBlock(bx, by, bz) != world.BlockHopper {
 			continue
 		}
+		if skip != nil && skip(bx, by, bz) {
+			continue
+		}
 		if d.X < float32(bx)+0.125 || d.X > float32(bx)+0.875 || d.Z < float32(bz)+0.125 || d.Z > float32(bz)+0.875 {
 			continue
 		}
 		if d.Y < float32(by)+0.5 || d.Y > float32(by)+1.8 {
 			continue
 		}
+		l.containerTxMu.Lock()
 		remainder, changed := world.InsertContainerStack(bx, by, bz, world.BlockHopper, d.Item)
+		l.containerTxMu.Unlock()
 		if !changed {
 			continue
 		}
@@ -103,7 +151,7 @@ func poweredAround(x, y, z int32) bool {
 	return false
 }
 
-func (l *Engine) tickContainerPower() {
+func (l *Engine) tickContainerPower(skip func(x, y, z int32) bool) {
 	for _, r := range world.ActiveContainerRecords() {
 		x, y, z := r.X, r.Y, r.Z
 		if world.Default.GetBlock(x, y, z) != r.State.BlockID {
@@ -115,14 +163,19 @@ func (l *Engine) tickContainerPower() {
 			continue
 		}
 		if r.State.BlockID == world.BlockDispenser || r.State.BlockID == world.BlockDropper {
+			if skip != nil && skip(x, y, z) {
+				continue
+			}
 			l.ejectContainerItem(x, y, z, r.State.BlockID)
 		}
 	}
 }
 
 func (l *Engine) ejectContainerItem(x, y, z, blockID int32) {
+	l.containerTxMu.Lock()
 	state, ok := world.ContainerSnapshot(x, y, z)
 	if !ok {
+		l.containerTxMu.Unlock()
 		return
 	}
 	slots := make([]int, 0, len(state.Items))
@@ -132,6 +185,7 @@ func (l *Engine) ejectContainerItem(x, y, z, blockID int32) {
 		}
 	}
 	if len(slots) == 0 {
+		l.containerTxMu.Unlock()
 		l.broadcastLevelEvent(packet.LevelEventSoundClick, float32(x)+.5, float32(y)+.5, float32(z)+.5, 0)
 		return
 	}
@@ -155,12 +209,14 @@ func (l *Engine) ejectContainerItem(x, y, z, blockID int32) {
 	if blockID == world.BlockDropper {
 		fx, fy, fz := x+int32(mx), y+int32(my), z+int32(mz)
 		if world.MoveOneBetweenContainers(x, y, z, fx, fy, fz, fy < y) {
+			l.containerTxMu.Unlock()
 			l.notifyExtraViewers(x, y, z)
 			l.refreshContainerViewers(fx, fy, fz)
 			return
 		}
 	}
 	stack := world.EjectOne(x, y, z, blockID, slot)
+	l.containerTxMu.Unlock()
 	if stack.Empty() {
 		return
 	}

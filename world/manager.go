@@ -91,13 +91,20 @@ func (m *Manager) Names() []string {
 		return nil
 	}
 	m.mu.RLock()
-	out := make([]string, 0, len(m.worlds))
-	for _, mw := range m.worlds {
-		out = append(out, mw.Name)
+	primary := m.worlds[m.primary]
+	rest := make([]string, 0, len(m.worlds))
+	for k, mw := range m.worlds {
+		if k == m.primary {
+			continue
+		}
+		rest = append(rest, mw.Name)
 	}
 	m.mu.RUnlock()
-	sort.Strings(out)
-	return out
+	sort.Strings(rest)
+	if primary != nil {
+		return append([]string{primary.Name}, rest...)
+	}
+	return rest
 }
 
 func (m *Manager) All() []*ManagedWorld {
@@ -105,13 +112,20 @@ func (m *Manager) All() []*ManagedWorld {
 		return nil
 	}
 	m.mu.RLock()
-	out := make([]*ManagedWorld, 0, len(m.worlds))
-	for _, mw := range m.worlds {
-		out = append(out, mw)
+	primary := m.worlds[m.primary]
+	rest := make([]*ManagedWorld, 0, len(m.worlds))
+	for k, mw := range m.worlds {
+		if k == m.primary {
+			continue
+		}
+		rest = append(rest, mw)
 	}
 	m.mu.RUnlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	sort.Slice(rest, func(i, j int) bool { return rest[i].Name < rest[j].Name })
+	if primary != nil {
+		return append([]*ManagedWorld{primary}, rest...)
+	}
+	return rest
 }
 
 func (m *Manager) LoadOrCreate(name, generator string, seed int64) (*ManagedWorld, error) {

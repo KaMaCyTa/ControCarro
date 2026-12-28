@@ -43,8 +43,8 @@ const DebugPackets = false
 const maxDecompressed = 2 * 1024 * 1024
 
 const (
-	sessionTimeout   = 20 * time.Second
-	handshakeTimeout = 15 * time.Second
+	sessionTimeout   = 10 * time.Second
+	handshakeTimeout = 12 * time.Second
 
 	chunkBytesPerFlush = 16 * 1024
 	chunkFlushInterval = 20 * time.Millisecond
@@ -83,8 +83,9 @@ type Engine struct {
 	asyncDispatch int32
 	inboundQueue  chan inboundGamePacket
 
-	rtMu sync.Mutex
-	rt   *worldRuntime
+	rtMu          sync.Mutex
+	rt            *worldRuntime
+	containerTxMu sync.Mutex
 
 	rcon          *network.RCONServer
 	query         network.QueryHandler
@@ -590,6 +591,16 @@ func (l *Engine) sendNoFreeConnections(a *net.UDPAddr) {
 	l.write(b.Bytes(), a)
 }
 
+func (l *Engine) sendConnectedPing(sess *Session) {
+	if sess == nil || sess.Conn == nil || sess.isClosed() {
+		return
+	}
+	p := make([]byte, 9)
+	p[0] = 0x00
+	binary.BigEndian.PutUint64(p[1:9], uint64(time.Now().UnixNano()/int64(time.Millisecond)))
+	sess.Conn.SendUnreliable(p)
+}
+
 func (l *Engine) sendConnectedPong(sess *Session, pingTime []byte) {
 	p := make([]byte, 17)
 
@@ -905,6 +916,11 @@ func (l *Engine) handleLogin(sess *Session, packetData []byte) {
 		return
 	}
 
+	if existing := l.sessions.byName(rawName); existing != nil && existing != sess && !existing.isClosed() {
+		if existing.IP() == sess.IP() || existing.idleFor(time.Now()) >= 3*time.Second || (existing.Conn != nil && existing.Conn.Dead()) {
+			l.closeSession(existing, lang.T("reason.timeout"))
+		}
+	}
 	if !l.sessions.claimName(sess, rawName) {
 		logger.Info("Refused duplicate nickname %q (%s)", rawName, sess.Key)
 		l.sendPackets(sess, packet.Disconnect(lang.T("kick.duplicate_nick")))
@@ -1180,6 +1196,13 @@ func (l *Engine) closeSession(sess *Session, reason string) {
 			l.broadcastChestLid(x, y, z, false)
 		}
 	}
+	sess.clearOpenFurnace()
+	if ax, ay, az, aid, ok := sess.OpenExtra(); ok {
+		if aid == world.BlockEnderChest && l.enderViewers(ax, ay, az, sess) == 0 {
+			l.broadcast(enderChestLidPacket(ax, ay, az, false), enderChestSoundPacket(ax, ay, az, false))
+		}
+		sess.clearOpenExtra()
+	}
 	l.sessions.remove(sess)
 	if l.entities != nil {
 		_, _ = l.entities.Remove(int32(sess.EntityID))
@@ -1411,8 +1434,10 @@ func (l *Engine) safeTick(tick int64, now time.Time) {
 			if s.State() != StateSpawned {
 				timeout = handshakeTimeout
 			}
-			if s.idleFor(now) > timeout {
+			if (s.Conn != nil && s.Conn.Dead()) || s.idleFor(now) > timeout {
 				l.closeSession(s, lang.T("reason.timeout"))
+			} else if s.State() == StateSpawned && s.idleFor(now) >= 3*time.Second {
+				l.sendConnectedPing(s)
 			}
 		}
 

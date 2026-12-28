@@ -23,6 +23,7 @@ import (
 	"ControCarro/config"
 	"ControCarro/entity"
 	"ControCarro/item"
+	"ControCarro/lang"
 	"ControCarro/logger"
 	"ControCarro/mobs"
 	"ControCarro/packet"
@@ -1255,7 +1256,13 @@ func (l *Engine) tickMobs(tick int64) {
 				}
 
 				l.broadcastVisibleMob(m.ID, packet.EntityEvent(int64(m.ID), packet.EntityEventArmSwing, 0))
-				if l.damagePlayerSource(target, combat.Source{Cause: combat.CauseEntityAttack, Amount: amount, AttackerEID: int64(m.ID)}, "был убит мобом") {
+				deathCause := lang.T("death.mob.generic")
+				if m.Type == mobs.Zombie {
+					deathCause = lang.T("death.mob.zombie")
+				} else if m.Type == mobs.Spider {
+					deathCause = lang.T("death.mob.spider")
+				}
+				if l.damagePlayerSource(target, combat.Source{Cause: combat.CauseEntityAttack, Amount: amount, AttackerEID: int64(m.ID)}, deathCause) {
 					l.mobKnockbackPlayer(target, m.X, m.Z, 0.35, 0.22)
 					if m.Type == mobs.Zombie && m.FireTicks > 0 && !target.fireResistant() {
 						l.ignitePlayer(target, zombieBurnDuration(config.Properties.Difficulty))
@@ -1602,7 +1609,7 @@ func (l *Engine) creeperBlast(m mobs.Mob) {
 		packet.LevelEvent(2004, m.X, m.Y, m.Z, 0),
 	)
 	for _, s := range l.sessions.all() {
-		if s.IsDead() || s.State() != StateSpawned {
+		if s.IsDead() || s.State() != StateSpawned || l.worldOf(s) != world.Default {
 			continue
 		}
 		px, py, pz := s.Position()
@@ -1610,7 +1617,7 @@ func (l *Engine) creeperBlast(m mobs.Mob) {
 		if dSq < 36 {
 			dist := math.Sqrt(float64(dSq))
 			dmg := creeperBlastDamage(config.Properties.Difficulty, dist)
-			if dmg > 0 && l.damagePlayerSource(s, combat.Source{Cause: combat.CauseGeneric, Amount: dmg}, "был взорван крипером") {
+			if dmg > 0 && l.damagePlayerSource(s, combat.Source{Cause: combat.CauseGeneric, Amount: dmg}, lang.T("death.mob.creeper")) {
 				strength := float32(0.8 * (1.0 - dist/6.0))
 				if strength < 0.2 {
 					strength = 0.2

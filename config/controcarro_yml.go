@@ -105,7 +105,7 @@ func DefaultCoreConfig(lang string) CoreConfig {
 			ChunkCache:       true,
 			SpawnThreshold:   16,
 			MaxMTU:           1492,
-			SessionTimeout:   20,
+			SessionTimeout:   10,
 			RCONMaxClients:   16,
 		},
 		Chat: CoreChat{
@@ -216,7 +216,7 @@ network:
   # Maximum RakNet UDP MTU size (576..1492)
   max-mtu: 1492
   # Idle timeout (seconds) before disconnecting unresponsive clients (5..300)
-  session-timeout: 20
+  session-timeout: 10
   # Maximum simultaneous Source RCON TCP clients (1..64)
   rcon-max-clients: 16
 
@@ -315,7 +315,7 @@ network:
   # Максимальный MTU RakNet-пакетов в байтах (576..1492)
   max-mtu: 1492
   # Таймаут неактивности клиента в секундах до отключения (5..300)
-  session-timeout: 20
+  session-timeout: 10
   # Максимум одновременных TCP-клиентов Source RCON (1..64)
   rcon-max-clients: 16
 

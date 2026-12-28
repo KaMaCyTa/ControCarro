@@ -10,6 +10,7 @@ package server
 
 import (
 	"math"
+	"time"
 
 	"ControCarro/block"
 	"ControCarro/logger"
@@ -304,6 +305,9 @@ func (l *Engine) sendMovementCorrection(sess *Session) {
 func (l *Engine) rejectMovement(sess *Session, reason string) {
 	if reason != "" {
 		logger.Debug("Rejected movement from %s: %s", sess.Name(), reason)
+	}
+	if sess != nil && !sess.allowMovementCorrection(time.Now()) {
+		return
 	}
 	l.sendMovementCorrection(sess)
 }

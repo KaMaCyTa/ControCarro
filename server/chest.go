@@ -144,6 +144,7 @@ func (l *Engine) handleContainerClose(sess *Session, packetData []byte) {
 	windowID := packetData[1]
 
 	if windowID == 0 {
+		l.returnFloatingAfterClose(sess)
 		return
 	}
 	currentWindowID, ok := sess.ContainerWindowID()
@@ -221,21 +222,39 @@ func (l *Engine) handleChestSlot(sess *Session, stream *protocol.Reader) {
 		return
 	}
 
+	primaryX, primaryY, primaryZ := x, y, z
 	x, y, z, slot = world.DoubleChestSlot(x, y, z, slot)
 
 	if !validClientInventoryStack(stack) {
-		l.sendChestContents(sess, x, y, z)
+		l.sendChestContents(sess, primaryX, primaryY, primaryZ)
 		return
 	}
 
 	if l.applySlotChange(sess, changeTarget{chest: true, x: x, y: y, z: z, slot: slot}, stack) == transactionRejected {
-		l.sendChestContents(sess, x, y, z)
-		l.sendInventoryContent(sess)
+		l.sendChestContents(sess, primaryX, primaryY, primaryZ)
+		l.sendInventoryContentSafe(sess)
 	}
 }
 
 func (l *Engine) spillChest(x, y, z, primaryX, primaryY, primaryZ int32) {
+	hadViewers := false
+	if l.sessions != nil {
+		for _, s := range l.sessions.all() {
+			if cx, cy, cz, ok := s.OpenChest(); ok && cx == primaryX && cy == primaryY && cz == primaryZ {
+				hadViewers = true
+				windowID, _ := s.ContainerWindowID()
+				s.clearOpenChest()
+				l.returnFloating(s)
+				if windowID != 0 {
+					l.sendPackets(s, packet.ContainerClose(windowID))
+				}
+			}
+		}
+	}
+
+	l.containerTxMu.Lock()
 	contents := world.TakeChest(x, y, z)
+	l.containerTxMu.Unlock()
 
 	for _, stack := range contents {
 		l.spawnDroppedItem(
@@ -247,21 +266,7 @@ func (l *Engine) spillChest(x, y, z, primaryX, primaryY, primaryZ int32) {
 			PickupDelayBlock,
 		)
 	}
-
-	hadViewers := false
-	for _, s := range l.sessions.all() {
-		if cx, cy, cz, ok := s.OpenChest(); ok && cx == primaryX && cy == primaryY && cz == primaryZ {
-			hadViewers = true
-			windowID, _ := s.ContainerWindowID()
-			s.clearOpenChest()
-			l.returnFloatingAfterClose(s)
-			if windowID != 0 {
-				l.sendPackets(s, packet.ContainerClose(windowID))
-			}
-		}
-	}
 	if hadViewers {
-
 		l.broadcastChestLid(primaryX, primaryY, primaryZ, false)
 	}
 }

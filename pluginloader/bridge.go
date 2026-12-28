@@ -236,6 +236,14 @@ func wrapPlayer(p ccapi.Player, vm *script.VM, log ccapi.PluginLogger) script.Va
 			p.SetPermission(script.ArgStr(args, 1, ""), script.ArgBool(args, 2, true))
 			return nil, nil
 		},
+		"unsetPermission": func(_ *script.VM, args []script.Value) ([]script.Value, error) {
+			p.UnsetPermission(script.ArgStr(args, 1, ""))
+			return nil, nil
+		},
+		"clearPermissions": func(_ *script.VM, _ []script.Value) ([]script.Value, error) {
+			p.ClearPermissions()
+			return nil, nil
+		},
 		"playSound": func(_ *script.VM, args []script.Value) ([]script.Value, error) {
 			p.PlaySound(script.ArgStr(args, 1, ""), float32(script.ArgNum(args, 2, 1)), float32(script.ArgNum(args, 3, 1)))
 			return nil, nil
@@ -505,6 +513,14 @@ func wrapWorld(w ccapi.World) script.Value {
 			},
 			"highestBlock": func(_ *script.VM, args []script.Value) ([]script.Value, error) {
 				return []script.Value{script.Int(int64(w.HighestBlock(int32(script.ArgInt(args, 1, 0)), int32(script.ArgInt(args, 2, 0)))))}, nil
+			},
+			"spawn": func(_ *script.VM, _ []script.Value) ([]script.Value, error) {
+				sp := w.Spawn()
+				t := script.NewTable()
+				t.Set(script.Str("x"), script.Num(float64(sp.X)))
+				t.Set(script.Str("y"), script.Num(float64(sp.Y)))
+				t.Set(script.Str("z"), script.Num(float64(sp.Z)))
+				return []script.Value{script.Tbl(t)}, nil
 			},
 			"time": func(_ *script.VM, _ []script.Value) ([]script.Value, error) {
 				return []script.Value{script.Int(int64(w.Time()))}, nil

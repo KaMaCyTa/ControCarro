@@ -91,6 +91,8 @@ type Player interface {
 	IsOperator() bool
 	HasPermission(node string) bool
 	SetPermission(node string, allowed bool)
+	UnsetPermission(node string)
+	ClearPermissions()
 	SendMessage(text string)
 	SendPopup(text string)
 	SendTip(text string)

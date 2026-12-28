@@ -68,10 +68,29 @@ func playerTouchesCobwebInWorld(w *world.World, x, y, z float32) bool {
 	return w.GetBlock(bx, by0, bz) == 30 || w.GetBlock(bx, by1, bz) == 30
 }
 
+func playerTouchesWaterInWorld(w *world.World, x, y, z float32) bool {
+	if w == nil {
+		w = world.Default
+	}
+	water, _, lava := world.EnvironmentalContactsInWorld(w, x, y, z, playerHalfWidth*2, playerHeight)
+	if water || lava {
+		return true
+	}
+	bx := int32(math.Floor(float64(x)))
+	by := int32(math.Floor(float64(y + 0.05)))
+	bz := int32(math.Floor(float64(z)))
+	id := w.GetBlock(bx, by, bz)
+	return id == 8 || id == 9 || id == 10 || id == 11
+}
+
 func (l *Engine) handleFall(sess *Session, verticalMove float32, onGround bool) {
 	w := l.worldOf(sess)
 	x, y, z := sess.Position()
-	if playerTouchesCobwebInWorld(w, x, y, z) {
+	if playerTouchesCobwebInWorld(w, x, y, z) || playerTouchesWaterInWorld(w, x, y, z) {
+		sess.resetFall(y)
+		return
+	}
+	if sess.Gliding() && verticalMove > -0.5 {
 		sess.resetFall(y)
 		return
 	}

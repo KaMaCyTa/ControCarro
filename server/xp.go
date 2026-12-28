@@ -15,7 +15,6 @@ import (
 
 	ccentity "ControCarro/entity"
 	"ControCarro/packet"
-	"ControCarro/world"
 )
 
 const xpOrbEntityType = 69
@@ -29,6 +28,7 @@ type xpOrb struct {
 	X, Y, Z    float32
 	VX, VY, VZ float32
 	Age        int32
+	WorldName  string
 }
 
 func xpLevelRequirement(level int32) int32 {
@@ -162,23 +162,32 @@ func (s *Session) markXPPickup(now time.Time) {
 }
 
 func (l *Engine) spawnXPOrb(x, y, z float32, experience int32) {
+	l.spawnXPOrbInWorld("", x, y, z, experience)
+}
+
+func (l *Engine) spawnXPOrbInWorld(worldName string, x, y, z float32, experience int32) {
 	if experience <= 0 || l.entities == nil {
 		return
 	}
+	w := l.dropWorld(worldName)
 	managed := l.entities.Spawn(ccentity.KindExperience, ccentity.Vec3{X: x, Y: y + 0.5, Z: z})
-	orb := &xpOrb{EntityID: managed.ID, Experience: experience, X: x, Y: y + 0.5, Z: z}
+	orb := &xpOrb{EntityID: managed.ID, Experience: experience, X: x, Y: y + 0.5, Z: z, WorldName: worldName}
 	rt := l.rtState()
 	rt.xpOrbsMu.Lock()
 	rt.xpOrbs[orb.EntityID] = orb
 	rt.xpOrbsMu.Unlock()
-	l.broadcast(packet.AddEntity(orb.EntityID, xpOrbEntityType, orb.X, orb.Y, orb.Z, 0, 0, 0, 0, 0))
+	l.broadcastInWorld(w, packet.AddEntity(orb.EntityID, xpOrbEntityType, orb.X, orb.Y, orb.Z, 0, 0, 0, 0, 0))
 }
 
 func (l *Engine) sendExistingXPOrbs(sess *Session) {
+	sw := l.worldOf(sess)
 	rt := l.rtState()
 	rt.xpOrbsMu.Lock()
 	packets := make([][]byte, 0, len(rt.xpOrbs))
 	for _, orb := range rt.xpOrbs {
+		if l.dropWorld(orb.WorldName) != sw {
+			continue
+		}
 		packets = append(packets, packet.AddEntity(orb.EntityID, xpOrbEntityType, orb.X, orb.Y, orb.Z, orb.VX, orb.VY, orb.VZ, 0, 0))
 	}
 	rt.xpOrbsMu.Unlock()
@@ -193,16 +202,22 @@ func (l *Engine) updateXPOrbs(now time.Time) {
 		id         int32
 		x, y, z    float32
 		vx, vy, vz float32
+		worldName  string
 	}
 	type pickup struct {
-		id      int32
-		sess    *Session
-		xp      int32
-		x, y, z float32
+		id        int32
+		sess      *Session
+		xp        int32
+		x, y, z   float32
+		worldName string
+	}
+	type removedOrb struct {
+		id        int32
+		worldName string
 	}
 	moves := make([]movedOrb, 0)
 	picks := make([]pickup, 0)
-	remove := make([]int32, 0)
+	remove := make([]removedOrb, 0)
 
 	rt := l.rtState()
 	rt.xpOrbsMu.Lock()
@@ -210,13 +225,17 @@ func (l *Engine) updateXPOrbs(now time.Time) {
 		orb.Age++
 		if orb.Age > xpOrbLifetimeTicks {
 			delete(rt.xpOrbs, id)
-			remove = append(remove, id)
+			remove = append(remove, removedOrb{id: id, worldName: orb.WorldName})
 			continue
 		}
+		ow := l.dropWorld(orb.WorldName)
 		var target *Session
 		best := float64(xpOrbRange)
 		for _, sess := range sessions {
 			if sess.isClosed() || sess.State() != StateSpawned || sess.IsDead() || sess.GameMode() == 3 {
+				continue
+			}
+			if l.worldOf(sess) != ow {
 				continue
 			}
 			px, py, pz := sess.Position()
@@ -231,7 +250,7 @@ func (l *Engine) updateXPOrbs(now time.Time) {
 		}
 		if target != nil && best <= xpOrbPickupDistance && target.canPickupXP(now) {
 			delete(rt.xpOrbs, id)
-			picks = append(picks, pickup{id: id, sess: target, xp: orb.Experience, x: orb.X, y: orb.Y, z: orb.Z})
+			picks = append(picks, pickup{id: id, sess: target, xp: orb.Experience, x: orb.X, y: orb.Y, z: orb.Z, worldName: orb.WorldName})
 			continue
 		}
 		if target != nil {
@@ -252,7 +271,7 @@ func (l *Engine) updateXPOrbs(now time.Time) {
 		}
 		orb.VY -= 0.04
 		nx, ny, nz := orb.X+orb.VX, orb.Y+orb.VY, orb.Z+orb.VZ
-		if world.Default.PointCollides(float64(nx), float64(ny), float64(nz)) {
+		if ow.PointCollides(float64(nx), float64(ny), float64(nz)) {
 			orb.VX *= 0.4
 			orb.VZ *= 0.4
 			orb.VY = 0
@@ -262,20 +281,20 @@ func (l *Engine) updateXPOrbs(now time.Time) {
 		orb.VX *= 0.98
 		orb.VY *= 0.98
 		orb.VZ *= 0.98
-		moves = append(moves, movedOrb{id: id, x: orb.X, y: orb.Y, z: orb.Z, vx: orb.VX, vy: orb.VY, vz: orb.VZ})
+		moves = append(moves, movedOrb{id: id, x: orb.X, y: orb.Y, z: orb.Z, vx: orb.VX, vy: orb.VY, vz: orb.VZ, worldName: orb.WorldName})
 	}
 	rt.xpOrbsMu.Unlock()
 
-	for _, id := range remove {
-		l.entities.Remove(id)
-		l.broadcast(packet.RemoveEntity(id))
+	for _, r := range remove {
+		l.entities.Remove(r.id)
+		l.broadcastInWorld(l.dropWorld(r.worldName), packet.RemoveEntity(r.id))
 	}
 	for _, move := range moves {
 		l.entities.Update(move.id, func(e *ccentity.Entity) {
 			e.Position = ccentity.Vec3{X: move.x, Y: move.y, Z: move.z}
 			e.Motion = ccentity.Vec3{X: move.vx, Y: move.vy, Z: move.vz}
 		})
-		l.broadcast(packet.MoveEntity(move.id, move.x, move.y, move.z))
+		l.broadcastInWorld(l.dropWorld(move.worldName), packet.MoveEntity(move.id, move.x, move.y, move.z))
 	}
 
 	type xpBatch struct {
@@ -285,7 +304,7 @@ func (l *Engine) updateXPOrbs(now time.Time) {
 	groups := make(map[*Session]*xpBatch)
 	for _, pick := range picks {
 		l.entities.Remove(pick.id)
-		l.broadcast(packet.RemoveEntity(pick.id))
+		l.broadcastInWorld(l.dropWorld(pick.worldName), packet.RemoveEntity(pick.id))
 		group := groups[pick.sess]
 		if group == nil {
 			group = &xpBatch{x: pick.x, y: pick.y, z: pick.z}

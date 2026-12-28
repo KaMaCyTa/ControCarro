@@ -139,6 +139,9 @@ func (l *Engine) handlePlaceItemFrame(sess *Session, x, y, z, face int32) bool {
 }
 
 func (l *Engine) interactItemFrame(sess *Session, x, y, z int32) {
+	if gm := sess.GameMode(); gm == 2 || gm == 3 {
+		return
+	}
 	reg := l.itemFrameRegistry()
 	key := [3]int32{x, y, z}
 
@@ -177,6 +180,9 @@ func (l *Engine) interactItemFrame(sess *Session, x, y, z int32) {
 
 func (l *Engine) handleItemFrameDropItem(sess *Session, packetData []byte) {
 	if len(packetData) < 4 || sess.IsDead() {
+		return
+	}
+	if gm := sess.GameMode(); gm == 2 || gm == 3 {
 		return
 	}
 	stream := protocol.NewReader(packetData[1:])

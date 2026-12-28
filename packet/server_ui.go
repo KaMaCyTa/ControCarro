@@ -277,7 +277,13 @@ func RiderSeatMetadata(riderEID int64, riding bool, seatX, seatY, seatZ float32)
 	return b.Bytes()
 }
 
-func AddBossDummyEntity(entityID int64, x, y, z float32, title string) []byte {
+func AddBossDummyEntity(entityID int64, x, y, z float32, title string, healthPercent float32) []byte {
+	if healthPercent < 0 {
+		healthPercent = 0
+	}
+	if healthPercent > 1 {
+		healthPercent = 1
+	}
 	b := new(bytes.Buffer)
 	b.WriteByte(0x0d)
 
@@ -295,7 +301,11 @@ func AddBossDummyEntity(entityID int64, x, y, z float32, title string) []byte {
 	protocol.WriteLFloat(b, 0)
 	protocol.WriteLFloat(b, 0)
 
-	protocol.WriteVarInt(b, 0)
+	protocol.WriteVarInt(b, 1)
+	protocol.WriteString(b, "minecraft:health")
+	protocol.WriteLFloat(b, 0)
+	protocol.WriteLFloat(b, 100)
+	protocol.WriteLFloat(b, healthPercent*100)
 
 	var flags int64 = (1 << DataFlagInvisible) | (1 << DataFlagImmobile)
 	protocol.WriteVarInt(b, 3)
@@ -314,5 +324,31 @@ func AddBossDummyEntity(entityID int64, x, y, z float32, title string) []byte {
 
 	protocol.WriteVarInt(b, 0)
 
+	return b.Bytes()
+}
+
+func BossDummyHealth(entityID int64, healthPercent float32) []byte {
+	if healthPercent < 0 {
+		healthPercent = 0
+	}
+	if healthPercent > 1 {
+		healthPercent = 1
+	}
+	b := new(bytes.Buffer)
+	b.WriteByte(0x1e)
+	protocol.WriteSignedVarInt(b, int32(entityID))
+	protocol.WriteVarInt(b, 1)
+	writeAttribute(b, 0, 100, healthPercent*100, 100, "minecraft:health")
+	return b.Bytes()
+}
+
+func BossDummyTitle(entityID int64, title string) []byte {
+	b := new(bytes.Buffer)
+	b.WriteByte(0x27)
+	protocol.WriteSignedVarInt(b, int32(entityID))
+	protocol.WriteVarInt(b, 1)
+	protocol.WriteVarInt(b, DataNametag)
+	protocol.WriteVarInt(b, DataTypeString)
+	protocol.WriteString(b, title)
 	return b.Bytes()
 }

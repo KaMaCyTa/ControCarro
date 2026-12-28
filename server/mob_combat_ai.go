@@ -19,9 +19,9 @@ import (
 func hostileMeleeRangeSq(kind mobs.Species) float32 {
 	switch kind {
 	case mobs.Zombie:
-		return 1.0
+		return 2.1
 	case mobs.Spider:
-		return 1.3
+		return 2.2
 	default:
 		return 0
 	}

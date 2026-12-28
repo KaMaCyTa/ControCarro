@@ -60,6 +60,28 @@ func (l *Engine) worldOf(sess *Session) *world.World {
 	return world.Default
 }
 
+func (l *Engine) broadcastBlockUpdate(w *world.World, x, y, z, id, meta int32) {
+	if l.sessions == nil {
+		return
+	}
+	if w == nil {
+		w = world.Default
+	}
+	batch := packet.Batch([][]byte{packet.UpdateBlock(x, y, z, id, meta)})
+	for _, s := range l.sessions.all() {
+		if s == nil || s.Conn == nil || s.isClosed() || s.State() != StateSpawned {
+			continue
+		}
+		if l.worldOf(s) != w {
+			continue
+		}
+		if s.masksVirtualChestBlock(w, x, y, z) {
+			continue
+		}
+		s.Conn.Send(batch)
+	}
+}
+
 func (l *Engine) broadcastInWorld(w *world.World, packets ...[]byte) {
 	if l.sessions == nil || len(packets) == 0 {
 		return
@@ -243,10 +265,17 @@ func (l *Engine) TransferSessionToWorld(sess *Session, targetName string, tx, ty
 	}
 
 	if oldDim != newDim {
-
+		sess.mu.Lock()
+		sess.dimChangingUntil = time.Now().Add(3 * time.Second)
+		sess.mu.Unlock()
+		newCX, newCZ := chunkCoord(tx), chunkCoord(tz)
+		for dx := int32(-1); dx <= 1; dx++ {
+			for dz := int32(-1); dz <= 1; dz++ {
+				_ = l.encodedChunkInWorld(mw.World, newCX+dx, newCZ+dz)
+			}
+		}
+		l.sendPackets(sess, packet.ChangeDimension(newDim, tx, ty, tz, false))
 		l.sendPackets(sess,
-			packet.ChangeDimension(newDim, tx, ty, tz, false),
-			packet.PlayStatus(3),
 			makeChunkRadiusPkt(clientRadius),
 			packet.SetTime(world.Time()),
 		)
@@ -285,7 +314,16 @@ func (l *Engine) TransferSessionToWorld(sess *Session, targetName string, tx, ty
 	l.queueChunks(sess, chunkCoord(tx), chunkCoord(tz), radius)
 	l.flushChunkQueue(sess, chunkBytesPerFlush*8)
 
-	l.sendPackets(sess, packet.MovePlayerWithState(sess.EntityID, tx, ty, tz, yaw, pitch, packet.MovePlayerModeTeleport, false))
+	if oldDim != newDim {
+		l.sendPackets(sess,
+			packet.PlayStatus(3),
+			packet.MovePlayerWithState(sess.EntityID, tx, ty, tz, yaw, pitch, packet.MovePlayerModeTeleport, false),
+		)
+	} else {
+		l.sendPackets(sess, packet.MovePlayerWithState(sess.EntityID, tx, ty, tz, yaw, pitch, packet.MovePlayerModeTeleport, false))
+	}
+	l.sendExistingDrops(sess)
+	l.sendExistingXPOrbs(sess)
 	l.sendExistingHolograms(sess)
 	l.sendExistingNPCs(sess)
 	l.sendExistingVehicles(sess)
@@ -298,10 +336,22 @@ func (l *Engine) TransferSessionToWorld(sess *Session, targetName string, tx, ty
 			if strings.EqualFold(other.WorldName(), mw.Name) {
 				sUUID, _, _ := sess.Profile()
 				oUUID, _, _ := other.Profile()
-				l.sendPackets(other, packet.AddPlayer(sess.EntityID, sUUID, sess.Name(), tx, ty, tz, yaw, pitch))
+				l.sendPackets(other,
+					packet.AddPlayer(sess.EntityID, sUUID, sess.Name(), tx, ty, tz, yaw, pitch),
+					packet.SetEntityFlags(sess.EntityID, sess.playerFlags()),
+					packet.MobArmorEquipment(sess.EntityID, sess.ArmorSnapshot()),
+					l.heldEquipmentPacket(sess),
+					l.offhandEquipmentPacket(sess),
+				)
 				ox, oy, oz := other.Position()
 				oyaw, opitch := other.Rotation()
-				l.sendPackets(sess, packet.AddPlayer(other.EntityID, oUUID, other.Name(), ox, oy, oz, oyaw, opitch))
+				l.sendPackets(sess,
+					packet.AddPlayer(other.EntityID, oUUID, other.Name(), ox, oy, oz, oyaw, opitch),
+					packet.SetEntityFlags(other.EntityID, other.playerFlags()),
+					packet.MobArmorEquipment(other.EntityID, other.ArmorSnapshot()),
+					l.heldEquipmentPacket(other),
+					l.offhandEquipmentPacket(other),
+				)
 			}
 		}
 	}

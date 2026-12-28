@@ -13,6 +13,7 @@ type World interface {
 	GetMeta(x, y, z int32) int32
 	SetBlock(x, y, z, id, meta int32)
 	HighestBlock(x, z int32) int32
+	Spawn() Vec3
 	Time() int32
 	SetTime(t int32)
 	Weather() string
